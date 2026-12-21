@@ -678,33 +678,35 @@ export function LoanCard({
                 ))}
               </ul>
 
-              {/* Centered Show more (+5 per click) / Show less bar */}
-              {(remainingCount > 0 || isExpandedBeyond3) && (
-                <div className="flex items-center justify-center gap-3 border-t border-border-subtle bg-surface-muted/45 px-3 py-2">
-                  {remainingCount > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => setVisibleCount((prev) => prev + 5)}
-                      className="inline-flex items-center gap-1 rounded-lg bg-surface px-3 py-1 text-[11px] font-semibold text-jade shadow-2xs ring-1 ring-border-subtle transition hover:bg-jade-soft/60"
-                    >
-                      <ChevronDown className="h-3 w-3" />
-                      Show more ({nextBatch})
-                    </button>
-                  )}
-                  {isExpandedBeyond3 && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setVisibleCount(3);
-                        setLedgerFilter('all');
-                      }}
-                      className="text-[11px] font-medium text-ink-muted hover:text-ink"
-                    >
-                      Show last 3
-                    </button>
-                  )}
-                </div>
-              )}
+              {/* Compact centered Show more (+5 per click) / Show less bar */}
+              <div className="flex items-center justify-center gap-2 border-t border-border-subtle bg-surface-muted/40 px-3 py-1">
+                {remainingCount > 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => setVisibleCount((prev) => prev + 5)}
+                    className="inline-flex items-center gap-1 py-0.5 text-[10px] font-semibold text-jade transition hover:underline"
+                  >
+                    <ChevronDown className="h-3 w-3" />
+                    Show more ({nextBatch})
+                  </button>
+                ) : (
+                  <span className="py-0.5 text-[10px] text-ink-muted">
+                    All {filteredLedger.length} {filteredLedger.length === 1 ? 'day' : 'days'} shown
+                  </span>
+                )}
+                {isExpandedBeyond3 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setVisibleCount(3);
+                      setLedgerFilter('all');
+                    }}
+                    className="py-0.5 text-[10px] font-medium text-ink-muted hover:text-ink"
+                  >
+                    · Less
+                  </button>
+                )}
+              </div>
             </div>
 
             {/* Compact Footer Actions */}

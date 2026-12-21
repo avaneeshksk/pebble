@@ -489,9 +489,10 @@ function detectDuplicate(
   return { isDuplicate: false, reason: '' };
 }
 
-/** Find all active loans belonging to the same borrower (same name, phone, or shared UPI/VPA key). */
+/** Find all active (unpaid-balance) loans belonging to the same borrower/business. */
 export function getBorrowerActiveLoans(anchorLoan: Loan, allLoans: Loan[]): Loan[] {
   const nameNorm = anchorLoan.borrowerName.trim().toLowerCase();
+  const bizNorm = anchorLoan.businessName.trim().toLowerCase();
   const phoneDigits = anchorLoan.phone.replace(/\D/g, '').slice(-10);
   const vpaKeys = new Set(
     anchorLoan.matchKeywords
@@ -500,10 +501,20 @@ export function getBorrowerActiveLoans(anchorLoan: Loan, allLoans: Loan[]): Loan
   );
 
   return allLoans
-    .filter((l) => l.status === 'active')
+    .filter((l) => {
+      if (l.status !== 'active') return false;
+      const covered = l.payments.reduce(
+        (sum, p) => sum + (p.status === 'paid' || p.status === 'waived' ? p.amount : 0),
+        0,
+      );
+      return covered < l.totalRepayable - 0.01;
+    })
     .filter((candidate) => {
       if (candidate.id === anchorLoan.id) return true;
       if (nameNorm && candidate.borrowerName.trim().toLowerCase() === nameNorm) return true;
+      if (bizNorm && bizNorm.length >= 3 && candidate.businessName.trim().toLowerCase() === bizNorm) {
+        return true;
+      }
       const candPhone = candidate.phone.replace(/\D/g, '').slice(-10);
       if (phoneDigits.length >= 8 && candPhone === phoneDigits) return true;
       if (

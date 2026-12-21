@@ -130,9 +130,10 @@ object SmsParser {
         return result
     }
 
-    /** Find all active loans belonging to the same borrower (same name, phone, or shared UPI/VPA key). */
+    /** Find all active (unpaid-balance) loans belonging to the same borrower/business. */
     fun getBorrowerActiveLoans(anchor: Loan, allLoans: List<Loan>): List<Loan> {
         val nameNorm = anchor.borrowerName.trim().lowercase(Locale.ROOT)
+        val bizNorm = anchor.businessName.trim().lowercase(Locale.ROOT)
         val phoneDigits = anchor.phone.filter { it.isDigit() }.takeLast(10)
         val vpaKeys = anchor.matchKeywords
             .map { it.trim().lowercase(Locale.ROOT) }
@@ -140,10 +141,17 @@ object SmsParser {
             .toSet()
 
         return allLoans
-            .filter { it.status == "active" }
+            .filter { cand ->
+                if (cand.status != "active") return@filter false
+                val covered = cand.payments
+                    .filter { it.status == "paid" || it.status == "waived" }
+                    .sumOf { it.amount }
+                covered < cand.totalRepayable - 0.01
+            }
             .filter { cand ->
                 if (cand.id == anchor.id) return@filter true
                 if (nameNorm.isNotEmpty() && cand.borrowerName.trim().lowercase(Locale.ROOT) == nameNorm) return@filter true
+                if (bizNorm.length >= 3 && cand.businessName.trim().lowercase(Locale.ROOT) == bizNorm) return@filter true
                 val candPhone = cand.phone.filter { it.isDigit() }.takeLast(10)
                 if (phoneDigits.length >= 8 && candPhone == phoneDigits) return@filter true
                 if (vpaKeys.isNotEmpty() && cand.matchKeywords.any { vpaKeys.contains(it.trim().lowercase(Locale.ROOT)) }) return@filter true

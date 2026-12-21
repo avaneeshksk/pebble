@@ -15,7 +15,7 @@ export function PortfolioStats({ summary, currencySymbol }: PortfolioStatsProps)
   return (
     <section aria-label="Portfolio summary" className="grid grid-cols-2 gap-2.5 sm:gap-3">
       {/* Card 1: Today's Collection */}
-      <div className="rounded-2xl border border-border-subtle bg-surface px-3.5 py-3 shadow-[0_1px_2px_rgba(20,32,27,0.04)] flex flex-col justify-between">
+      <div className="rounded-2xl border border-border-subtle bg-surface px-3 py-3 shadow-[0_1px_2px_rgba(20,32,27,0.04)] flex flex-col justify-between">
         <div className="flex items-center justify-between gap-1">
           <span className="text-[10px] font-bold uppercase tracking-wide text-ink-muted">
             Today's Collection
@@ -55,17 +55,14 @@ export function PortfolioStats({ summary, currencySymbol }: PortfolioStatsProps)
       </div>
 
       {/* Card 2: Total / Principal / Interest / Waived off */}
-      <div className="rounded-2xl border border-border-subtle bg-surface px-3.5 py-3 shadow-[0_1px_2px_rgba(20,32,27,0.04)] flex flex-col justify-between">
+      <div className="rounded-2xl border border-border-subtle bg-surface px-3 py-3 shadow-[0_1px_2px_rgba(20,32,27,0.04)] flex flex-col justify-between">
         <div className="text-[10px] font-bold uppercase tracking-wide text-ink-muted">
           Received / Total
         </div>
 
         <div className="mt-1.5 space-y-0.5 text-[11px] tabular-nums">
-          <div className="flex items-center justify-between gap-2">
-            <span className="inline-flex items-center gap-1 font-semibold text-ink-secondary">
-              <span className="h-1.5 w-1.5 rounded-full bg-ink" />
-              Total
-            </span>
+          <div className="flex items-center justify-between gap-1.5">
+            <span className="font-semibold text-ink-secondary">Total</span>
             <span className="font-bold text-ink text-right">
               {formatCurrency(summary.totalReceived, currencySymbol)}
               <span className="font-normal text-ink-muted">
@@ -74,11 +71,8 @@ export function PortfolioStats({ summary, currencySymbol }: PortfolioStatsProps)
             </span>
           </div>
 
-          <div className="flex items-center justify-between gap-2">
-            <span className="inline-flex items-center gap-1 font-medium text-ink-secondary">
-              <span className="h-1.5 w-1.5 rounded-full bg-indigo-accent" />
-              Principal
-            </span>
+          <div className="flex items-center justify-between gap-1.5">
+            <span className="font-medium text-ink-secondary">Principal</span>
             <span className="font-semibold text-ink text-right">
               {formatCurrency(summary.principalReceived, currencySymbol)}
               <span className="font-normal text-ink-muted">
@@ -87,11 +81,8 @@ export function PortfolioStats({ summary, currencySymbol }: PortfolioStatsProps)
             </span>
           </div>
 
-          <div className="flex items-center justify-between gap-2">
-            <span className="inline-flex items-center gap-1 font-medium text-ink-secondary">
-              <span className="h-1.5 w-1.5 rounded-full bg-jade-mid" />
-              Interest
-            </span>
+          <div className="flex items-center justify-between gap-1.5">
+            <span className="font-medium text-ink-secondary">Interest</span>
             <span className="font-semibold text-jade text-right">
               {formatCurrency(summary.interestReceived, currencySymbol)}
               <span className="font-normal text-ink-muted">
@@ -101,11 +92,8 @@ export function PortfolioStats({ summary, currencySymbol }: PortfolioStatsProps)
           </div>
 
           <div className="pt-0.5 border-t border-border-subtle/70">
-            <div className="flex items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1 font-medium text-ink-muted">
-                <span className="h-1.5 w-1.5 rounded-full bg-amber-accent" />
-                Waived off
-              </span>
+            <div className="flex items-center justify-between gap-1.5">
+              <span className="font-medium text-ink-muted">Waived</span>
               <span
                 className={`font-semibold text-right ${
                   summary.totalWaived > 0 ? 'text-amber-accent' : 'text-ink-muted'

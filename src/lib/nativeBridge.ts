@@ -26,6 +26,32 @@ export interface NativeAutoSyncState {
   activityLog: string[];
 }
 
+export const UPDATE_MANIFEST_URL =
+  'https://github.com/avaneeshksk/pebble/releases/latest/download/latest.json';
+
+export const UPDATE_APK_FALLBACK_URL =
+  'https://github.com/avaneeshksk/pebble/releases/latest/download/pebble.apk';
+
+export interface NativeAppVersion {
+  versionCode: number;
+  versionName: string;
+}
+
+export interface NativeUpdateInfo {
+  versionCode: number;
+  versionName: string;
+  apkUrl: string;
+  sha256?: string;
+  releaseNotes?: string;
+  publishedAt?: string;
+}
+
+export interface NativeUpdateStatus {
+  state: 'idle' | 'checking' | 'downloading' | 'installing' | 'needs_permission' | 'up_to_date' | 'error';
+  progress: number;
+  message: string;
+}
+
 export interface PebbleNativeInterface {
   getUserJson: () => string;
   getAutoSyncStateJson: () => string;
@@ -33,6 +59,8 @@ export interface PebbleNativeInterface {
   getCachedLoansJson?: () => string;
   getCachedPrefsJson?: () => string;
   refreshLoans?: () => void;
+  getAppVersionJson?: () => string;
+  downloadAndInstallUpdate?: (apkUrl: string) => void;
   requestSmsPermissions: () => void;
   scanLast3DaysAsync: () => void;
   upsertLoan: (loanJson: string) => void;
@@ -55,6 +83,7 @@ declare global {
     __pebbleOnScanError?: (message: string) => void;
     __pebbleOpenSmsModal?: () => void;
     __pebbleOnToast?: (message: string, tone?: 'success' | 'info' | 'error') => void;
+    __pebbleOnUpdateStatus?: (statusJson: string) => void;
     __pebblePendingLoans?: string | null;
     __pebblePendingPrefs?: string | null;
     __pebblePendingLoansError?: string | null;
@@ -64,6 +93,22 @@ declare global {
 
 export function isAndroidNativeApp(): boolean {
   return typeof window !== 'undefined' && Boolean(window.PebbleNative);
+}
+
+export function getNativeAppVersion(): NativeAppVersion | null {
+  if (!isAndroidNativeApp()) return null;
+  try {
+    const raw = window.PebbleNative?.getAppVersionJson?.();
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<NativeAppVersion>;
+    if (typeof parsed.versionCode !== 'number') return null;
+    return {
+      versionCode: parsed.versionCode,
+      versionName: parsed.versionName || `1.0.${parsed.versionCode}`,
+    };
+  } catch {
+    return null;
+  }
 }
 
 export function getNativeUser(): { uid: string; email: string } | null {

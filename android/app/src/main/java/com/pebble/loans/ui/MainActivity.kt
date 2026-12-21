@@ -21,6 +21,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -41,6 +42,9 @@ import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
 import java.time.Instant
 
 /**
@@ -66,6 +70,8 @@ class MainActivity : AppCompatActivity() {
     @Volatile private var cachedPrefsJson: String = ""
     @Volatile private var pageReady = false
     @Volatile private var pendingOpenSmsModal = false
+    @Volatile private var pendingInstallApk: File? = null
+    @Volatile private var isDownloadingUpdate = false
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
@@ -122,6 +128,11 @@ class MainActivity : AppCompatActivity() {
         if (pageReady && auth.currentUser != null) {
             pushSyncStateToWeb()
         }
+        val pending = pendingInstallApk
+        if (pending != null && pending.exists() && packageManager.canRequestPackageInstalls()) {
+            pendingInstallApk = null
+            launchApkInstaller(pending)
+        }
     }
 
     override fun onDestroy() {
@@ -154,7 +165,6 @@ class MainActivity : AppCompatActivity() {
         val etPassword = findViewById<EditText>(R.id.etPassword)
         val tvLoginError = findViewById<TextView>(R.id.tvLoginError)
         val btnSignIn = findViewById<Button>(R.id.btnSignIn)
-        val btnSignUp = findViewById<Button>(R.id.btnSignUp)
 
         btnSignIn.setOnClickListener {
             val email = etEmail.text.toString().trim()
@@ -173,27 +183,6 @@ class MainActivity : AppCompatActivity() {
                     tvLoginError.text = e.message ?: "Sign-in failed."
                 } finally {
                     btnSignIn.isEnabled = true
-                }
-            }
-        }
-
-        btnSignUp.setOnClickListener {
-            val email = etEmail.text.toString().trim()
-            val password = etPassword.text.toString()
-            if (email.isEmpty() || password.length < 6) {
-                tvLoginError.text = "Enter email and password (min 6 chars)."
-                return@setOnClickListener
-            }
-            tvLoginError.text = ""
-            btnSignUp.isEnabled = false
-            lifecycleScope.launch {
-                try {
-                    auth.createUserWithEmailAndPassword(email, password).await()
-                    renderAuthState()
-                } catch (e: Exception) {
-                    tvLoginError.text = e.message ?: "Account creation failed."
-                } finally {
-                    btnSignUp.isEnabled = true
                 }
             }
         }
@@ -360,6 +349,97 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun pushUpdateStatusToWeb(state: String, progress: Int = 0, message: String = "") {
+        val payload = JSONObject().apply {
+            put("state", state)
+            put("progress", progress.coerceIn(0, 100))
+            put("message", message)
+        }.toString()
+        val escaped = JSONObject.quote(payload)
+        runOnUiThread {
+            webView.evaluateJavascript("window.__pebbleOnUpdateStatus && window.__pebbleOnUpdateStatus($escaped);", null)
+        }
+    }
+
+    private fun openHttpsWithRedirects(initialUrl: String): HttpURLConnection {
+        var currentUrl = initialUrl
+        repeat(6) {
+            val parsed = URL(currentUrl)
+            if (!parsed.protocol.equals("https", ignoreCase = true)) {
+                throw SecurityException("Only HTTPS update downloads are allowed.")
+            }
+            val conn = (parsed.openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = false
+                connectTimeout = 15000
+                readTimeout = 30000
+                setRequestProperty("User-Agent", "PebbleAndroid/${BuildConfig.VERSION_NAME}")
+            }
+            val code = conn.responseCode
+            if (code in listOf(
+                    HttpURLConnection.HTTP_MOVED_PERM,
+                    HttpURLConnection.HTTP_MOVED_TEMP,
+                    HttpURLConnection.HTTP_SEE_OTHER,
+                    307,
+                    308,
+                )
+            ) {
+                val location = conn.getHeaderField("Location")
+                conn.disconnect()
+                if (location.isNullOrBlank()) throw IllegalStateException("Redirect missing Location header.")
+                currentUrl = URL(parsed, location).toString()
+            } else {
+                if (code !in 200..299) {
+                    conn.disconnect()
+                    throw IllegalStateException("Download failed (HTTP $code).")
+                }
+                return conn
+            }
+        }
+        throw IllegalStateException("Too many redirects while downloading update.")
+    }
+
+    private fun launchApkInstaller(apkFile: File) {
+        runOnUiThread {
+            if (!packageManager.canRequestPackageInstalls()) {
+                pendingInstallApk = apkFile
+                pushUpdateStatusToWeb(
+                    state = "needs_permission",
+                    progress = 100,
+                    message = "Allow 'Install unknown apps' for Pebble, then return to finish updating.",
+                )
+                try {
+                    val permIntent = Intent(
+                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:$packageName"),
+                    )
+                    startActivity(permIntent)
+                } catch (_: Exception) {
+                    openAppSettings()
+                }
+                return@runOnUiThread
+            }
+            try {
+                val apkUri = FileProvider.getUriForFile(
+                    this,
+                    "$packageName.fileprovider",
+                    apkFile,
+                )
+                val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(apkUri, "application/vnd.android.package-archive")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                pushUpdateStatusToWeb(state = "installing", progress = 100, message = "Opening installer...")
+                startActivity(installIntent)
+            } catch (e: Exception) {
+                pushUpdateStatusToWeb(
+                    state = "error",
+                    progress = 0,
+                    message = e.message ?: "Could not launch installer.",
+                )
+            }
+        }
+    }
+
     private fun buildAutoSyncStateJson(): String {
         val user = auth.currentUser
         val logArr = JSONArray()
@@ -498,6 +578,76 @@ class MainActivity : AppCompatActivity() {
                     } else {
                         pushToastToWeb("Could not refresh loans: $msg")
                     }
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun getAppVersionJson(): String = JSONObject().apply {
+            put("versionCode", BuildConfig.VERSION_CODE)
+            put("versionName", BuildConfig.VERSION_NAME)
+        }.toString()
+
+        @JavascriptInterface
+        fun downloadAndInstallUpdate(apkUrl: String) {
+            if (!apkUrl.startsWith("https://github.com/avaneeshksk/pebble/releases/")) {
+                pushUpdateStatusToWeb("error", 0, "Invalid update source URL.")
+                return
+            }
+            if (isDownloadingUpdate) return
+            isDownloadingUpdate = true
+            pushUpdateStatusToWeb("downloading", 0, "Starting download...")
+            lifecycleScope.launch(Dispatchers.IO) {
+                var conn: HttpURLConnection? = null
+                try {
+                    val updatesDir = File(cacheDir, "updates").apply { mkdirs() }
+                    val tmpFile = File(updatesDir, "pebble-update.apk.tmp")
+                    val targetFile = File(updatesDir, "pebble-update.apk")
+                    if (tmpFile.exists()) tmpFile.delete()
+
+                    conn = openHttpsWithRedirects(apkUrl)
+                    val totalBytes = conn.contentLengthLong
+                    var downloaded = 0L
+                    var lastReportedPct = -1
+
+                    conn.inputStream.use { input ->
+                        tmpFile.outputStream().use { output ->
+                            val buffer = ByteArray(16 * 1024)
+                            while (true) {
+                                val read = input.read(buffer)
+                                if (read <= 0) break
+                                output.write(buffer, 0, read)
+                                downloaded += read
+                                if (totalBytes > 0) {
+                                    val pct = ((downloaded * 100L) / totalBytes).toInt().coerceIn(0, 99)
+                                    if (pct != lastReportedPct && (pct % 5 == 0 || pct == 99)) {
+                                        lastReportedPct = pct
+                                        pushUpdateStatusToWeb("downloading", pct, "Downloading... $pct%")
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (tmpFile.length() < 100_000L) {
+                        tmpFile.delete()
+                        throw IllegalStateException("Downloaded update file is incomplete.")
+                    }
+                    if (targetFile.exists()) targetFile.delete()
+                    if (!tmpFile.renameTo(targetFile)) {
+                        tmpFile.copyTo(targetFile, overwrite = true)
+                        tmpFile.delete()
+                    }
+                    launchApkInstaller(targetFile)
+                } catch (e: Exception) {
+                    pushUpdateStatusToWeb(
+                        state = "error",
+                        progress = 0,
+                        message = e.message ?: "Update download failed.",
+                    )
+                } finally {
+                    conn?.disconnect()
+                    isDownloadingUpdate = false
                 }
             }
         }

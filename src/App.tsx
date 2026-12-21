@@ -1,13 +1,13 @@
 import { FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
 import {
   User,
-  createUserWithEmailAndPassword,
   onAuthStateChanged,
   signInWithEmailAndPassword,
   signOut,
 } from 'firebase/auth';
 import {
   AlertTriangle,
+  Download,
   MessageSquareText,
   Plus,
   Search,
@@ -33,6 +33,12 @@ import {
   sanitizeLoanForFirestore,
 } from './lib/loanMath';
 import {
+  NativeAppVersion,
+  NativeUpdateInfo,
+  NativeUpdateStatus,
+  UPDATE_APK_FALLBACK_URL,
+  UPDATE_MANIFEST_URL,
+  getNativeAppVersion,
   getNativeUser,
   isAndroidNativeApp,
   nativeBatchUpsertLoans,
@@ -87,9 +93,17 @@ export function App() {
   // Email/Password auth gate (web only — Android handles single native login!)
   const [authEmail, setAuthEmail] = useState('');
   const [authPassword, setAuthPassword] = useState('');
-  const [authIsSignup, setAuthIsSignup] = useState(false);
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState('');
+
+  const [appVersion] = useState<NativeAppVersion | null>(() => getNativeAppVersion());
+  const [availableUpdate, setAvailableUpdate] = useState<NativeUpdateInfo | null>(null);
+  const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
+  const [updateStatus, setUpdateStatus] = useState<NativeUpdateStatus>({
+    state: 'idle',
+    progress: 0,
+    message: '',
+  });
 
   const initialNativeLoans = useMemo<{ loans: Loan[]; loaded: boolean }>(() => {
     if (!isNative) return { loans: [], loaded: !isFirebaseConfigured };
@@ -273,6 +287,20 @@ export function App() {
       setSmsModalState({ open: true, initialText: '', forcedLoanId: null });
     }
 
+    window.__pebbleOnUpdateStatus = (statusJson: string) => {
+      try {
+        const parsed = JSON.parse(statusJson) as Partial<NativeUpdateStatus>;
+        if (!parsed.state) return;
+        setUpdateStatus({
+          state: parsed.state,
+          progress: typeof parsed.progress === 'number' ? parsed.progress : 0,
+          message: parsed.message || '',
+        });
+      } catch {
+        // ignore malformed status
+      }
+    };
+
     // Tell native Android that handlers are registered so it can re-push the latest snapshot.
     try {
       window.PebbleNative?.onWebReady?.();
@@ -286,8 +314,81 @@ export function App() {
       delete window.__pebbleOnPrefs;
       delete window.__pebbleOpenSmsModal;
       delete window.__pebbleOnToast;
+      delete window.__pebbleOnUpdateStatus;
     };
   }, [isNative, notify]);
+
+  const checkForUpdate = useCallback(
+    async (silent = false) => {
+      if (!isNative) return;
+      if (!silent) {
+        setUpdateStatus({ state: 'checking', progress: 0, message: 'Checking GitHub Releases...' });
+      }
+      try {
+        const res = await fetch(`${UPDATE_MANIFEST_URL}?t=${Date.now()}`, {
+          cache: 'no-store',
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = (await res.json()) as Partial<NativeUpdateInfo>;
+        if (typeof data.versionCode !== 'number' || !data.versionName || !data.apkUrl) {
+          throw new Error('Invalid update manifest.');
+        }
+        const info: NativeUpdateInfo = {
+          versionCode: data.versionCode,
+          versionName: data.versionName,
+          apkUrl: data.apkUrl,
+          sha256: data.sha256,
+          releaseNotes: data.releaseNotes,
+          publishedAt: data.publishedAt,
+        };
+        const currentCode = appVersion?.versionCode ?? 0;
+        if (info.versionCode > currentCode) {
+          setAvailableUpdate(info);
+          setUpdateBannerDismissed(false);
+          if (!silent) {
+            setUpdateStatus({
+              state: 'idle',
+              progress: 0,
+              message: `Update v${info.versionName} is ready to install.`,
+            });
+          }
+        } else {
+          setAvailableUpdate(null);
+          if (!silent) {
+            setUpdateStatus({
+              state: 'up_to_date',
+              progress: 0,
+              message: `You're on the latest version (v${appVersion?.versionName ?? '1.0'}).`,
+            });
+          }
+        }
+      } catch (err) {
+        if (!silent) {
+          setUpdateStatus({
+            state: 'error',
+            progress: 0,
+            message: err instanceof Error ? `Check failed: ${err.message}` : 'Could not check for updates.',
+          });
+        }
+      }
+    },
+    [isNative, appVersion],
+  );
+
+  const handleStartUpdate = useCallback((info: NativeUpdateInfo) => {
+    const bridge = window.PebbleNative;
+    if (bridge?.downloadAndInstallUpdate) {
+      setUpdateStatus({ state: 'downloading', progress: 0, message: 'Starting download...' });
+      bridge.downloadAndInstallUpdate(info.apkUrl || UPDATE_APK_FALLBACK_URL);
+    } else {
+      window.open(info.apkUrl || UPDATE_APK_FALLBACK_URL, '_blank', 'noopener,noreferrer');
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!isNative) return;
+    void checkForUpdate(true);
+  }, [isNative, checkForUpdate]);
 
   // Observe Firebase Web Auth state (only in regular browsers, NOT inside Android WebView!)
   useEffect(() => {
@@ -770,14 +871,10 @@ export function App() {
     }
   }
 
-  async function handleSignInEmail(email: string, password: string, isSignup: boolean) {
+  async function handleSignInEmail(email: string, password: string) {
     if (!auth) throw new Error('Sign-in is currently unavailable.');
-    if (isSignup) {
-      await createUserWithEmailAndPassword(auth, email, password);
-    } else {
-      await signInWithEmailAndPassword(auth, email, password);
-    }
-    notify(isSignup ? 'Welcome to Pebble!' : 'Signed in!');
+    await signInWithEmailAndPassword(auth, email, password);
+    notify('Signed in!');
   }
 
   async function handleSignOut() {
@@ -832,7 +929,7 @@ export function App() {
     setAuthError('');
     setAuthBusy(true);
     try {
-      await handleSignInEmail(authEmail.trim(), authPassword, authIsSignup);
+      await handleSignInEmail(authEmail.trim(), authPassword);
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : 'Sign-in failed.');
     } finally {
@@ -895,23 +992,13 @@ export function App() {
               disabled={authBusy}
               className="w-full rounded-xl bg-jade py-2.5 text-sm font-semibold text-white transition hover:bg-jade-hover disabled:opacity-50"
             >
-              {authIsSignup ? 'Create Account' : 'Sign In'}
+              Sign In
             </button>
           </form>
 
-          <div className="mt-4 flex items-center justify-between text-xs">
-            <button
-              type="button"
-              onClick={() => {
-                setAuthIsSignup((prev) => !prev);
-                setAuthError('');
-              }}
-              className="font-medium text-jade hover:underline"
-            >
-              {authIsSignup ? 'Already have an account? Sign in' : 'Create account'}
-            </button>
+          <div className="mt-4 flex items-center justify-end text-xs">
             <span className="inline-flex items-center gap-1 text-[11px] text-ink-muted">
-              <ShieldCheck className="h-3.5 w-3.5 text-jade" /> Private
+              <ShieldCheck className="h-3.5 w-3.5 text-jade" /> Invite-only
             </span>
           </div>
         </div>
@@ -971,6 +1058,49 @@ export function App() {
         {syncError && (
           <div className="rounded-xl border border-rose-200 bg-rose-soft/60 px-3.5 py-2 text-xs font-medium text-rose-accent">
             Connection issue: {syncError}
+          </div>
+        )}
+
+        {isNative && availableUpdate && !updateBannerDismissed && (
+          <div className="flex items-center justify-between gap-2 rounded-xl border border-jade/25 bg-jade-soft/70 px-3.5 py-2 text-xs text-ink">
+            <div className="flex min-w-0 items-center gap-2">
+              <Download className="h-4 w-4 shrink-0 text-jade" />
+              <div className="min-w-0">
+                <p className="truncate font-semibold">
+                  Update available (v{availableUpdate.versionName})
+                </p>
+                {updateStatus.state === 'downloading' && (
+                  <p className="text-[10px] text-ink-secondary">
+                    Downloading... {updateStatus.progress}%
+                  </p>
+                )}
+                {updateStatus.state === 'error' && updateStatus.message && (
+                  <p className="text-[10px] text-rose-accent">{updateStatus.message}</p>
+                )}
+              </div>
+            </div>
+            <div className="flex shrink-0 items-center gap-1">
+              <button
+                type="button"
+                onClick={() => handleStartUpdate(availableUpdate)}
+                disabled={updateStatus.state === 'downloading'}
+                className="rounded-lg bg-jade px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-jade-hover disabled:opacity-50"
+              >
+                {updateStatus.state === 'downloading'
+                  ? `${updateStatus.progress}%`
+                  : window.PebbleNative?.downloadAndInstallUpdate
+                    ? 'Update'
+                    : 'Download'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setUpdateBannerDismissed(true)}
+                className="rounded-lg p-1 text-ink-muted hover:bg-surface hover:text-ink"
+                aria-label="Dismiss update banner"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
           </div>
         )}
 
@@ -1279,6 +1409,11 @@ export function App() {
           isCloudMode={isCloudMode}
           loans={loans}
           preferences={preferences}
+          appVersion={appVersion}
+          availableUpdate={availableUpdate}
+          updateStatus={updateStatus}
+          onCheckForUpdate={() => checkForUpdate(false)}
+          onStartUpdate={handleStartUpdate}
           onClose={() => setShowSettings(false)}
           onUpdatePreferences={(p) => void handleUpdatePreferences(p)}
           onSignInEmail={handleSignInEmail}

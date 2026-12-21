@@ -1,9 +1,15 @@
 import { ChangeEvent, FormEvent, useRef, useState } from 'react';
-import { Cloud, Database, Download, LogOut, Upload, X } from 'lucide-react';
+import { Cloud, Database, Download, LogOut, RefreshCw, Upload, X } from 'lucide-react';
 import { Loan, UserPreferences } from '../types';
 import { CUTOFF_OPTIONS, DEFAULT_CUTOFF_TIME } from '../lib/date';
 import { isFirebaseConfigured } from '../lib/firebase';
-import { isAndroidNativeApp } from '../lib/nativeBridge';
+import {
+  NativeAppVersion,
+  NativeUpdateInfo,
+  NativeUpdateStatus,
+  UPDATE_APK_FALLBACK_URL,
+  isAndroidNativeApp,
+} from '../lib/nativeBridge';
 import { exportLoansAsCSV, exportLoansAsJSON, loadLocalLoans } from '../lib/storage';
 
 interface SettingsModalProps {
@@ -11,9 +17,14 @@ interface SettingsModalProps {
   isCloudMode: boolean;
   loans: Loan[];
   preferences: UserPreferences;
+  appVersion: NativeAppVersion | null;
+  availableUpdate: NativeUpdateInfo | null;
+  updateStatus: NativeUpdateStatus;
+  onCheckForUpdate: () => Promise<void>;
+  onStartUpdate: (info: NativeUpdateInfo) => void;
   onClose: () => void;
   onUpdatePreferences: (prefs: UserPreferences) => void;
-  onSignInEmail: (email: string, password: string, isSignup: boolean) => Promise<void>;
+  onSignInEmail: (email: string, password: string) => Promise<void>;
   onSignOut: () => Promise<void>;
   onMigrateLocalToCloud: () => Promise<void>;
   onImportBackup: (loans: Loan[], prefs?: UserPreferences) => void;
@@ -24,6 +35,11 @@ export function SettingsModal({
   isCloudMode,
   loans,
   preferences,
+  appVersion,
+  availableUpdate,
+  updateStatus,
+  onCheckForUpdate,
+  onStartUpdate,
   onClose,
   onUpdatePreferences,
   onSignInEmail,
@@ -32,12 +48,12 @@ export function SettingsModal({
   onImportBackup,
 }: SettingsModalProps) {
   const isNative = isAndroidNativeApp();
+  const supportsInAppUpdate = Boolean(isNative && window.PebbleNative?.downloadAndInstallUpdate);
   const [currency, setCurrency] = useState(preferences.currencySymbol);
   const [defaultGrace, setDefaultGrace] = useState(String(preferences.defaultAllowedMissedPerMonth));
   const [cutoffTime, setCutoffTime] = useState(preferences.cutoffTime || DEFAULT_CUTOFF_TIME);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [isSignup, setIsSignup] = useState(false);
   const [authError, setAuthError] = useState('');
   const [busy, setBusy] = useState(false);
   const [statusMsg, setStatusMsg] = useState('');
@@ -61,7 +77,7 @@ export function SettingsModal({
     setAuthError('');
     setBusy(true);
     try {
-      await onSignInEmail(email.trim(), password, isSignup);
+      await onSignInEmail(email.trim(), password);
       setStatusMsg('Signed in!');
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : 'Authentication failed.');
@@ -169,20 +185,13 @@ export function SettingsModal({
                   placeholder="Password (min 6 chars)"
                   className="w-full rounded-lg border border-border-subtle bg-surface px-3 py-2 text-xs text-ink outline-none focus:border-jade"
                 />
-                <div className="flex items-center justify-between">
-                  <button
-                    type="button"
-                    onClick={() => setIsSignup((prev) => !prev)}
-                    className="text-[11px] font-medium text-jade hover:underline"
-                  >
-                    {isSignup ? 'Already have an account?' : 'Create account'}
-                  </button>
+                <div className="flex items-center justify-end">
                   <button
                     type="submit"
                     disabled={busy}
                     className="rounded-lg bg-jade px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-jade-hover disabled:opacity-50"
                   >
-                    {isSignup ? 'Sign Up' : 'Sign In'}
+                    Sign In
                   </button>
                 </div>
               </form>
@@ -295,6 +304,84 @@ export function SettingsModal({
               />
             </div>
           </section>
+
+          {/* Android App Updates */}
+          {isNative && (
+            <section className="space-y-2.5 border-t border-border-subtle pt-3.5">
+              <div className="flex items-center justify-between">
+                <h3 className="text-xs font-bold uppercase tracking-wide text-ink">App Update</h3>
+                <span className="rounded-full bg-surface-muted px-2 py-0.5 text-[10px] font-semibold text-ink-secondary tabular-nums">
+                  {appVersion ? `v${appVersion.versionName}` : 'Legacy build'}
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void onCheckForUpdate()}
+                  disabled={updateStatus.state === 'checking' || updateStatus.state === 'downloading'}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-border-strong bg-surface px-3 py-1.5 text-xs font-semibold text-ink hover:bg-surface-muted disabled:opacity-50"
+                >
+                  <RefreshCw
+                    className={`h-3.5 w-3.5 text-jade ${updateStatus.state === 'checking' ? 'animate-spin' : ''}`}
+                  />
+                  {updateStatus.state === 'checking' ? 'Checking...' : 'Check for Updates'}
+                </button>
+
+                {availableUpdate &&
+                  (supportsInAppUpdate ? (
+                    <button
+                      type="button"
+                      onClick={() => onStartUpdate(availableUpdate)}
+                      disabled={updateStatus.state === 'downloading'}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-jade px-3 py-1.5 text-xs font-semibold text-white hover:bg-jade-hover disabled:opacity-50"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      {updateStatus.state === 'downloading'
+                        ? `Downloading ${updateStatus.progress}%`
+                        : `Update to v${availableUpdate.versionName}`}
+                    </button>
+                  ) : (
+                    <a
+                      href={availableUpdate.apkUrl || UPDATE_APK_FALLBACK_URL}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-jade px-3 py-1.5 text-xs font-semibold text-white hover:bg-jade-hover"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      Download v{availableUpdate.versionName}
+                    </a>
+                  ))}
+              </div>
+
+              {updateStatus.state === 'downloading' && (
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-surface-muted">
+                  <div
+                    className="h-full bg-jade transition-all"
+                    style={{ width: `${Math.max(4, updateStatus.progress)}%` }}
+                  />
+                </div>
+              )}
+
+              {updateStatus.message && (
+                <p
+                  className={`text-[11px] font-medium ${
+                    updateStatus.state === 'error'
+                      ? 'text-rose-accent'
+                      : updateStatus.state === 'needs_permission'
+                        ? 'text-amber-accent'
+                        : 'text-ink-muted'
+                  }`}
+                >
+                  {updateStatus.message}
+                </p>
+              )}
+
+              {availableUpdate?.releaseNotes && (
+                <p className="text-[10px] text-ink-muted">Latest: {availableUpdate.releaseNotes}</p>
+              )}
+            </section>
+          )}
 
           {authError && <p className="text-xs font-semibold text-rose-accent">{authError}</p>}
           {statusMsg && <p className="text-xs font-semibold text-jade">{statusMsg}</p>}

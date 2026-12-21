@@ -78,15 +78,6 @@
             android:backgroundTint="@color/jade"
             android:text="Sign In"
             android:textColor="@color/surface" />
-
-        <Button
-            android:id="@+id/btnSignUp"
-            style="@style/Widget.Material3.Button.OutlinedButton"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:text="Create Account"
-            android:textColor="@color/ink" />
     </LinearLayout>
 
     <!-- Full-screen Pebble Web App Ledger (single login, no bottom tabs) -->

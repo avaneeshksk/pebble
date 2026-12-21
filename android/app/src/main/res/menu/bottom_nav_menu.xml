@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<menu xmlns:android="http://schemas.android.com/apk/res/android">
+    <item
+        android:id="@+id/nav_sync"
+        android:icon="@android:drawable/ic_popup_sync"
+        android:title="Auto-Sync" />
+    <item
+        android:id="@+id/nav_ledger"
+        android:icon="@android:drawable/ic_menu_agenda"
+        android:title="Loans Ledger" />
+</menu>

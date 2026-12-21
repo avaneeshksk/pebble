@@ -1,0 +1,176 @@
+export type LoanStatus = 'active' | 'completed' | 'archived';
+
+export type PaymentStatus = 'paid' | 'excused';
+
+export type PaymentSource = 'manual' | 'sms' | 'csv';
+
+export interface PaymentEntry {
+  id: string;
+  /** YYYY-MM-DD */
+  date: string;
+  /** Actual cash received (0 when status === 'excused') */
+  amount: number;
+  status: PaymentStatus;
+  source: PaymentSource;
+  /** UTR / UPI reference number if parsed from SMS or entered manually */
+  ref: string;
+  note: string;
+  rawMessage: string;
+  createdAt: string;
+}
+
+/**
+ * Exact 18-field schema matching firestore.rules for /users/{userId}/loans/{loanId}.
+ * Do not add extra top-level properties when serializing to Firestore.
+ */
+export interface Loan {
+  id: string;
+  borrowerName: string;
+  businessName: string;
+  phone: string;
+  notes: string;
+  principal: number;
+  totalRepayable: number;
+  dailyInstallment: number;
+  tenureDays: number;
+  /** YYYY-MM-DD or '' */
+  disbursedDate: string;
+  /** YYYY-MM-DD (first installment due date) */
+  startDate: string;
+  allowedMissedPerMonth: number;
+  graceBonusDays: number;
+  matchKeywords: string[];
+  payments: PaymentEntry[];
+  status: LoanStatus;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/**
+ * Exact 3-field schema matching firestore.rules for /users/{userId}/settings/preferences.
+ */
+export interface UserPreferences {
+  currencySymbol: string;
+  defaultAllowedMissedPerMonth: number;
+  updatedAt: string;
+}
+
+export type DayRowStatus =
+  | 'paid'
+  | 'overpaid'
+  | 'partial'
+  | 'missed'
+  | 'excused'
+  | 'pending'
+  | 'prestart';
+
+export interface DayLedgerEntry {
+  date: string;
+  status: DayRowStatus;
+  expectedAmount: number;
+  paidAmount: number;
+  shortfall: number;
+  principalComponent: number;
+  interestComponent: number;
+  entries: PaymentEntry[];
+  isToday: boolean;
+  isYesterday: boolean;
+  daysAgo: number;
+  dayIndex: number;
+}
+
+export interface LoanMetrics {
+  interest: number;
+  /** Flat interest rate % over the entire tenure */
+  flatInterestRate: number;
+  /** Equivalent flat monthly interest rate % */
+  monthlyInterestRate: number;
+  /** Simple annualized interest rate % */
+  annualizedInterestRate: number;
+  principalRatio: number;
+  interestRatio: number;
+
+  originalEndDate: string;
+  effectiveEndDate: string;
+  tenureShiftDays: number;
+
+  totalReceived: number;
+  principalReceived: number;
+  interestReceived: number;
+
+  totalRemaining: number;
+  principalRemaining: number;
+  interestRemaining: number;
+
+  /** Exact decimal installment count based on cash received / dailyInstallment */
+  installmentsPaid: number;
+  installmentsLeft: number;
+  fullPaidDaysCount: number;
+  progressPercent: number;
+
+  missedDaysCount: number;
+  excusedDaysCount: number;
+  totalSkippedDaysCount: number;
+  /** Missed days inside the current calendar month */
+  missedThisMonth: number;
+  /** Total allowed grace days across original tenure + flexible bonus */
+  totalGraceAllowed: number;
+  /** Remaining flexible grace days left before exceeding allowance */
+  graceRemainingTotal: number;
+  graceExceeded: boolean;
+  graceExceededThisMonth: boolean;
+
+  todayPaidAmount: number;
+  todayStatus: DayRowStatus;
+  isCompletedByPayment: boolean;
+  lastPaymentDate: string | null;
+
+  /** Sorted latest-first (newest date at index 0) */
+  ledger: DayLedgerEntry[];
+}
+
+export interface LoanWithMetrics {
+  loan: Loan;
+  metrics: LoanMetrics;
+}
+
+export interface PortfolioSummary {
+  totalLoans: number;
+  activeLoans: number;
+  completedLoans: number;
+  totalPrincipalLent: number;
+  totalInterestExpected: number;
+  totalRepayable: number;
+  totalReceived: number;
+  principalReceived: number;
+  interestReceived: number;
+  totalRemaining: number;
+  principalRemaining: number;
+  interestRemaining: number;
+  todayExpected: number;
+  todayCollected: number;
+  todayPaidCount: number;
+  todayActiveDueCount: number;
+  graceExceededCount: number;
+  totalMissedCount: number;
+}
+
+export interface ParsedSmsCandidate {
+  id: string;
+  rawMessage: string;
+  direction: 'credit' | 'debit' | 'unknown';
+  amount: number | null;
+  date: string;
+  dateFoundInMessage: boolean;
+  ref: string;
+  senderHint: string;
+  vpaHint: string;
+  /** Sender-identifying keys extracted from this SMS that can be learned by the matched loan */
+  extractedKeys: string[];
+  matchedLoanId: string | null;
+  matchConfidence: 'high' | 'medium' | 'low' | 'none';
+  matchReason: string;
+  isDuplicate: boolean;
+  duplicateReason: string;
+  selected: boolean;
+}

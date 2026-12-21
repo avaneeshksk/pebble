@@ -1,0 +1,10 @@
+<resources>
+    <color name="jade">#0E7C5A</color>
+    <color name="jade_soft">#E6F4EE</color>
+    <color name="canvas">#F6F7F4</color>
+    <color name="surface">#FFFFFF</color>
+    <color name="ink">#14201B</color>
+    <color name="ink_muted">#6B7A72</color>
+    <color name="border">#E4E7E0</color>
+    <color name="rose">#B91C1C</color>
+</resources>

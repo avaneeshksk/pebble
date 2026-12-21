@@ -1,0 +1,38 @@
+{
+  "hosting": {
+    "public": "dist",
+    "ignore": [
+      "firebase.json",
+      "**/.*",
+      "**/node_modules/**"
+    ],
+    "rewrites": [
+      {
+        "source": "**",
+        "destination": "/index.html"
+      }
+    ],
+    "cleanUrls": true,
+    "trailingSlash": false
+  },
+  "firestore": {
+    "database": "(default)",
+    "location": "asia-south1",
+    "rules": "firestore.rules",
+    "indexes": "firestore.indexes.json"
+  },
+  "auth": {
+    "providers": {
+      "emailPassword": true,
+      "googleSignIn": {
+        "oAuthBrandDisplayName": "Pebble Loans",
+        "supportEmail": "avaneeshksk@gmail.com",
+        "authorizedRedirectUris": [
+          "https://pebble-loans-ak-9421.firebaseapp.com/__/auth/handler",
+          "https://pebble-loans-ak-9421.web.app/__/auth/handler",
+          "http://localhost:5173"
+        ]
+      }
+    }
+  }
+}

@@ -1,0 +1,543 @@
+import { Loan, ParsedSmsCandidate } from '../types';
+import { getTodayISO, isValidISODate } from './date';
+import { generateId } from './loanMath';
+
+const MONTH_MAP: Record<string, string> = {
+  jan: '01',
+  feb: '02',
+  mar: '03',
+  apr: '04',
+  may: '05',
+  jun: '06',
+  jul: '07',
+  aug: '08',
+  sep: '09',
+  sept: '09',
+  oct: '10',
+  nov: '11',
+  dec: '12',
+};
+
+const CREDIT_RE =
+  /\b(credited|credit|received|recvd|rcvd|deposited|paid you|sent you|cr\.?\s+by|cr\s+to)\b/i;
+const DEBIT_RE = /\b(debited|debit|withdrawn|sent to|paid to|spent|purchase|dr\.?\s+from)\b/i;
+
+const AMOUNT_PATTERNS: RegExp[] = [
+  /(?:credited|received|recvd|rcvd|deposited|paid you|sent you|for|of|by)\s*(?:with\s*)?(?:rs\.?|inr|₹|\$)\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)/i,
+  /(?:rs\.?|inr|₹|\$)\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)\s*(?:has been\s*)?(?:credited|received|deposited|sent to your|paid to you)/i,
+  /(?:rs\.?|inr|₹|\$)\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)/i,
+  /(?:amount|amt)[:\s-]*([0-9][0-9,]*(?:\.[0-9]{1,2})?)/i,
+];
+
+const VPA_RE = /\b([a-zA-Z0-9._-]+@[a-zA-Z]{2,})\b/;
+const PHONE_RE = /(?:\+?91[\s-]?)?([6-9]\d{9})\b/;
+
+const REF_PATTERNS: RegExp[] = [
+  /\b(?:utr|upi\s*ref(?:\s*no\.?)?|ref(?:\s*no\.?)?|rrn|txn(?:\s*id)?)[:\s/#-]*([a-zA-Z0-9]{6,22})\b/i,
+  /\bUPI\/(?:CR|DR)?\/?(\d{9,16})\b/i,
+  /\bIMPS\/(?:P2A|P2P)?\/?(\d{9,16})\b/i,
+];
+
+const SENDER_PATTERNS: RegExp[] = [
+  /\bfrom\s+VPA\s+([a-zA-Z0-9._-]+@[a-zA-Z]{2,})/i,
+  /\blinked\s+to\s+VPA\s+([a-zA-Z0-9._-]+@[a-zA-Z]{2,})/i,
+  /\bUPI\/(?:CR|DR)\/\d+\/([A-Za-z][A-Za-z0-9 ._-]{2,36})(?:\/|$|,|\.)/i,
+  /\bUPI\/([A-Za-z][A-Za-z0-9 ._-]{2,36})(?:\/|$|,|\.)/i,
+  /\bfrom\s+([A-Za-z][A-Za-z0-9 .&'-]{2,40}?)(?:\s+(?:on|via|ref|upi|utr|a\/c|acct|account|dt|for|with|avl)\b|[.,;\n]|$)/i,
+  /\bby\s+(?:a\/c\s+linked\s+to\s+(?:VPA\s+)?)?([A-Za-z][A-Za-z0-9 .@&'-]{2,40}?)(?:\s+(?:on|via|ref|upi|utr|a\/c|acct|account|dt|for|with|avl)\b|[.,;\n]|$)/i,
+];
+
+const GENERIC_NOISE = new Set([
+  'your',
+  'the',
+  'a/c',
+  'acct',
+  'account',
+  'bank',
+  'upi',
+  'imps',
+  'neft',
+  'rtgs',
+  'ref',
+  'utr',
+  'rrn',
+  'vpa',
+  'rs',
+  'inr',
+  'hdfc',
+  'icici',
+  'sbi',
+  'axis',
+  'kotak',
+  'pnb',
+  'bob',
+  'canara',
+  'idfc',
+  'yes',
+  'paytm',
+  'phonepe',
+  'gpay',
+  'linked',
+  'customer',
+  'dear',
+  'credited',
+  'debited',
+  'received',
+  'balance',
+  'bal',
+  'avl',
+]);
+
+/** Split pasted raw text into separate SMS/bank alert chunks. */
+export function splitMessages(rawInput: string): string[] {
+  const normalized = rawInput.replace(/\r\n/g, '\n').trim();
+  if (!normalized) return [];
+
+  const blocks = normalized
+    .split(/\n{2,}|^-{3,}$/m)
+    .map((b) => b.trim())
+    .filter(Boolean);
+
+  const result: string[] = [];
+  for (const block of blocks) {
+    const lines = block.split('\n').map((l) => l.trim()).filter(Boolean);
+    if (lines.length > 1) {
+      const currencyLineCount = lines.filter(
+        (l) =>
+          /(?:rs\.?|inr|₹|\$)\s*[0-9]/i.test(l) &&
+          /(?:credited|debited|received|paid|upi|ref)/i.test(l),
+      ).length;
+      if (currencyLineCount >= 2) {
+        result.push(...lines);
+        continue;
+      }
+    }
+    result.push(block.replace(/\s+/g, ' '));
+  }
+
+  return result;
+}
+
+function extractDirection(text: string): 'credit' | 'debit' | 'unknown' {
+  const creditIdx = text.search(CREDIT_RE);
+  const debitIdx = text.search(DEBIT_RE);
+  if (creditIdx >= 0 && debitIdx < 0) return 'credit';
+  if (debitIdx >= 0 && creditIdx < 0) return 'debit';
+  if (creditIdx >= 0 && debitIdx >= 0) {
+    return creditIdx < debitIdx ? 'credit' : 'debit';
+  }
+  return 'unknown';
+}
+
+function extractAmount(text: string): number | null {
+  for (const re of AMOUNT_PATTERNS) {
+    const match = re.exec(text);
+    if (match?.[1]) {
+      const cleaned = match[1].replace(/,/g, '');
+      const num = Number.parseFloat(cleaned);
+      if (Number.isFinite(num) && num > 0) {
+        return Math.round(num * 100) / 100;
+      }
+    }
+  }
+  return null;
+}
+
+function normalizeYear(rawYear: string): string {
+  if (rawYear.length === 2) {
+    const y = Number(rawYear);
+    return String(y >= 70 ? 1900 + y : 2000 + y);
+  }
+  return rawYear;
+}
+
+function extractDate(text: string, fallbackToday: string): { date: string; found: boolean } {
+  let match = /\b(\d{4})-(\d{2})-(\d{2})\b/.exec(text);
+  if (match) {
+    const candidate = `${match[1]}-${match[2]}-${match[3]}`;
+    if (isValidISODate(candidate)) return { date: candidate, found: true };
+  }
+
+  match = /\b(\d{1,2})[\s/-]([A-Za-z]{3,4})[\s/-](\d{2,4})\b/.exec(text);
+  if (match) {
+    const month = MONTH_MAP[match[2].toLowerCase()];
+    if (month) {
+      const day = match[1].padStart(2, '0');
+      const year = normalizeYear(match[3]);
+      const candidate = `${year}-${month}-${day}`;
+      if (isValidISODate(candidate)) return { date: candidate, found: true };
+    }
+  }
+
+  match = /\b(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})\b/.exec(text);
+  if (match) {
+    const first = Number(match[1]);
+    const second = Number(match[2]);
+    const year = normalizeYear(match[3]);
+    let day = first;
+    let month = second;
+    if (second > 12 && first <= 12) {
+      month = first;
+      day = second;
+    }
+    const candidate = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    if (isValidISODate(candidate)) return { date: candidate, found: true };
+  }
+
+  return { date: fallbackToday, found: false };
+}
+
+function extractRef(text: string): string {
+  for (const re of REF_PATTERNS) {
+    const match = re.exec(text);
+    if (match?.[1]) {
+      return match[1].trim();
+    }
+  }
+  return '';
+}
+
+function extractSenderHint(text: string): string {
+  for (const re of SENDER_PATTERNS) {
+    const match = re.exec(text);
+    if (match?.[1]) {
+      const cleaned = match[1].trim().replace(/\s+/g, ' ');
+      if (!GENERIC_NOISE.has(cleaned.toLowerCase()) && cleaned.length >= 3) {
+        return cleaned;
+      }
+    }
+  }
+  return '';
+}
+
+/**
+ * Extract clean, reusable sender-identifying keys from a single bank/UPI SMS.
+ * Used both when the user pastes a borrower's 1st installment SMS inside Add/Edit Loan
+ * AND whenever an imported SMS is assigned to a loan so future payments match automatically.
+ */
+export function extractSenderKeysFromMessage(rawMessage: string): string[] {
+  const keys: string[] = [];
+  const seen = new Set<string>();
+
+  const pushKey = (raw: string) => {
+    const clean = raw.trim().replace(/[.,;:()[\]]+$/g, '').trim();
+    const lower = clean.toLowerCase();
+    if (clean.length < 3 || clean.length > 60) return;
+    if (GENERIC_NOISE.has(lower)) return;
+    if (/^\d{1,5}$/.test(clean)) return; // avoid short noisy numbers
+    if (seen.has(lower)) return;
+    seen.add(lower);
+    keys.push(clean);
+  };
+
+  // 1. Full UPI/VPA handle (strongest unique identifier!)
+  const vpaMatch = VPA_RE.exec(rawMessage);
+  if (vpaMatch?.[1]) {
+    pushKey(vpaMatch[1].toLowerCase());
+    // Also grab the handle prefix before '@' if meaningful (e.g. "rajesh.kirana")
+    const prefix = vpaMatch[1].split('@')[0];
+    if (prefix && prefix.length >= 5 && !/^\d+$/.test(prefix)) {
+      pushKey(prefix.toLowerCase());
+    }
+  }
+
+  // 2. Sender name / merchant string
+  const senderHint = extractSenderHint(rawMessage);
+  if (senderHint && (!vpaMatch?.[1] || senderHint.toLowerCase() !== vpaMatch[1].toLowerCase())) {
+    // Reject if every word in senderHint is generic bank noise
+    const words = senderHint
+      .toLowerCase()
+      .split(/\s+/)
+      .filter((w) => w.length >= 3 && !GENERIC_NOISE.has(w));
+    if (words.length > 0) {
+      pushKey(senderHint.toLowerCase());
+    }
+  }
+
+  // 3. Sender phone number (10 digits)
+  const phoneMatch = PHONE_RE.exec(rawMessage);
+  if (phoneMatch?.[1]) {
+    pushKey(phoneMatch[1]);
+  }
+
+  return keys.slice(0, 5);
+}
+
+/** Merge newly learned SMS keys into an existing keyword list without duplicates (capped at 30). */
+export function mergeKeywords(existing: string[], incoming: string[]): string[] {
+  const result: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of [...existing, ...incoming]) {
+    const clean = raw.trim().slice(0, 120);
+    if (!clean) continue;
+    const lower = clean.toLowerCase();
+    if (seen.has(lower)) continue;
+    seen.add(lower);
+    result.push(clean);
+    if (result.length >= 30) break;
+  }
+  return result;
+}
+
+/** Parse a borrower's first installment SMS inside the Add/Edit Loan modal. */
+export function parseFirstInstallmentMessage(
+  rawMessage: string,
+  todayISO: string = getTodayISO(),
+): {
+  direction: 'credit' | 'debit' | 'unknown';
+  amount: number | null;
+  date: string;
+  dateFound: boolean;
+  ref: string;
+  vpaHint: string;
+  senderHint: string;
+  keys: string[];
+} {
+  const normalized = rawMessage.replace(/\s+/g, ' ').trim();
+  const direction = extractDirection(normalized);
+  const amount = extractAmount(normalized);
+  const { date, found: dateFound } = extractDate(normalized, todayISO);
+  const ref = extractRef(normalized);
+  const vpaMatch = VPA_RE.exec(normalized);
+  const vpaHint = vpaMatch?.[1] ?? '';
+  const senderHint = extractSenderHint(normalized);
+  const keys = extractSenderKeysFromMessage(normalized);
+
+  return {
+    direction,
+    amount,
+    date,
+    dateFound,
+    ref,
+    vpaHint,
+    senderHint,
+    keys,
+  };
+}
+
+interface MatchResult {
+  loanId: string | null;
+  confidence: 'high' | 'medium' | 'low' | 'none';
+  reason: string;
+}
+
+function matchMessageToLoan(
+  rawLower: string,
+  amount: number | null,
+  vpaHint: string,
+  senderHint: string,
+  loans: Loan[],
+  forcedLoanId?: string | null,
+): MatchResult {
+  if (forcedLoanId) {
+    const found = loans.find((l) => l.id === forcedLoanId);
+    if (found) {
+      return {
+        loanId: found.id,
+        confidence: 'high',
+        reason: 'Selected for this loan',
+      };
+    }
+  }
+
+  const activeLoans = loans.filter((l) => l.status !== 'archived');
+  if (activeLoans.length === 0) {
+    return { loanId: null, confidence: 'none', reason: 'No active loans' };
+  }
+
+  const amountMatches =
+    amount !== null
+      ? activeLoans.filter((l) => Math.abs(l.dailyInstallment - amount) < 0.01)
+      : [];
+
+  let bestLoan: Loan | null = null;
+  let bestScore = 0;
+  let bestReasons: string[] = [];
+
+  for (const loan of activeLoans) {
+    let score = 0;
+    const reasons: string[] = [];
+
+    // 1. Learned / custom match keywords (VPA, UPI prefix, sender name, phone, alias)
+    const vpaLower = vpaHint.toLowerCase();
+    const senderLower = senderHint.toLowerCase();
+    for (const kw of loan.matchKeywords) {
+      const k = kw.trim().toLowerCase();
+      if (k.length < 3) continue;
+      if (
+        rawLower.includes(k) ||
+        (vpaLower && (vpaLower === k || vpaLower.includes(k))) ||
+        (senderLower && senderLower.includes(k))
+      ) {
+        score += k.includes('@') ? 75 : 60;
+        reasons.push(`key "${kw}"`);
+        break;
+      }
+    }
+
+    // 2. Phone number digits (last 10 digits)
+    const phoneDigits = loan.phone.replace(/\D/g, '').slice(-10);
+    if (phoneDigits.length >= 6 && rawLower.replace(/\D/g, '').includes(phoneDigits)) {
+      score += 55;
+      reasons.push('matched phone');
+    }
+
+    // 3. Borrower name / business name tokens (deduplicated)
+    const nameTokens = Array.from(
+      new Set(
+        `${loan.borrowerName} ${loan.businessName}`
+          .toLowerCase()
+          .split(/[\s,.-]+/)
+          .filter(
+            (t) =>
+              t.length >= 3 &&
+              !['the', 'and', 'mrs', 'shri', 'sri', 'store', 'shop', 'traders'].includes(t),
+          ),
+      ),
+    );
+
+    const matchedTokens = nameTokens.filter((token) => rawLower.includes(token));
+    if (matchedTokens.length >= 2) {
+      score += 50;
+      reasons.push(`name "${matchedTokens.slice(0, 2).join(' ')}"`);
+    } else if (matchedTokens.length === 1) {
+      score += 32;
+      reasons.push(`name "${matchedTokens[0]}"`);
+    } else if (senderLower) {
+      const firstToken = loan.borrowerName.toLowerCase().split(/\s+/)[0];
+      if (firstToken && firstToken.length >= 3 && senderLower.includes(firstToken)) {
+        score += 36;
+        reasons.push(`sender "${senderHint}"`);
+      }
+    }
+
+    // 4. Exact daily installment match
+    if (amount !== null) {
+      if (Math.abs(loan.dailyInstallment - amount) < 0.01) {
+        score += amountMatches.length === 1 ? 30 : 12;
+        reasons.push('exact daily amt');
+      } else if (amount > loan.dailyInstallment && amount % loan.dailyInstallment === 0) {
+        const mult = amount / loan.dailyInstallment;
+        if (mult <= 7) {
+          score += 8;
+          reasons.push(`${mult}× installment`);
+        }
+      }
+    }
+
+    if (loan.status === 'active') score += 1;
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestLoan = loan;
+      bestReasons = reasons;
+    }
+  }
+
+  if (!bestLoan || bestScore < 12) {
+    return { loanId: null, confidence: 'none', reason: 'Unmatched — pick loan to teach key' };
+  }
+
+  const confidence: 'high' | 'medium' | 'low' =
+    bestScore >= 55 ? 'high' : bestScore >= 30 ? 'medium' : 'low';
+
+  return {
+    loanId: bestLoan.id,
+    confidence,
+    reason: bestReasons.join(' · '),
+  };
+}
+
+function detectDuplicate(
+  loanId: string | null,
+  date: string,
+  amount: number | null,
+  ref: string,
+  loans: Loan[],
+): { isDuplicate: boolean; reason: string } {
+  const refLower = ref.trim().toLowerCase();
+
+  if (refLower.length >= 6) {
+    for (const loan of loans) {
+      const hit = loan.payments.find(
+        (p) => p.ref && p.ref.trim().toLowerCase() === refLower,
+      );
+      if (hit) {
+        return {
+          isDuplicate: true,
+          reason: `Ref ${ref} already logged (${loan.borrowerName})`,
+        };
+      }
+    }
+  }
+
+  if (loanId && amount !== null) {
+    const loan = loans.find((l) => l.id === loanId);
+    if (loan) {
+      const sameDayAmt = loan.payments.find(
+        (p) => p.status === 'paid' && p.date === date && Math.abs(p.amount - amount) < 0.01,
+      );
+      if (sameDayAmt) {
+        return {
+          isDuplicate: true,
+          reason: `Same amount already logged on ${date}`,
+        };
+      }
+    }
+  }
+
+  return { isDuplicate: false, reason: '' };
+}
+
+export function parseSmsBatch(
+  rawInput: string,
+  loans: Loan[],
+  options?: { forcedLoanId?: string | null; todayISO?: string },
+): ParsedSmsCandidate[] {
+  const todayISO = options?.todayISO ?? getTodayISO();
+  const chunks = splitMessages(rawInput);
+
+  return chunks.map((rawMessage) => {
+    const direction = extractDirection(rawMessage);
+    const amount = extractAmount(rawMessage);
+    const { date, found: dateFoundInMessage } = extractDate(rawMessage, todayISO);
+    const ref = extractRef(rawMessage);
+    const vpaMatch = VPA_RE.exec(rawMessage);
+    const vpaHint = vpaMatch?.[1] ?? '';
+    const senderHint = extractSenderHint(rawMessage);
+    const extractedKeys = extractSenderKeysFromMessage(rawMessage);
+
+    const match = matchMessageToLoan(
+      rawMessage.toLowerCase(),
+      amount,
+      vpaHint,
+      senderHint,
+      loans,
+      options?.forcedLoanId,
+    );
+
+    const dup = detectDuplicate(match.loanId, date, amount, ref, loans);
+    const isDebit = direction === 'debit';
+    const shouldAutoSelect =
+      !isDebit && !dup.isDuplicate && amount !== null && match.loanId !== null;
+
+    return {
+      id: generateId('sms'),
+      rawMessage,
+      direction,
+      amount,
+      date,
+      dateFoundInMessage,
+      ref,
+      senderHint,
+      vpaHint,
+      extractedKeys,
+      matchedLoanId: match.loanId,
+      matchConfidence: match.confidence,
+      matchReason: match.reason,
+      isDuplicate: dup.isDuplicate,
+      duplicateReason: dup.reason,
+      selected: shouldAutoSelect,
+    };
+  });
+}

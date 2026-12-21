@@ -1,0 +1,212 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // Personal micro-business daily-loan tracker (Firebase Spark free tier,
+    // Firestore Standard edition). All data is strictly private to its
+    // authenticated owner; there is no public data and no cross-user sharing.
+    // Zero get()/exists() calls are used to keep Spark read usage minimal.
+    //
+    // Collection: /users/{userId}/loans/{loanId}
+    // Document ID: loanId (1..64 chars, must match data.id)
+    // Required fields (strict schema — no extra fields allowed):
+    //   - id: string (1..64 chars, must equal loanId, immutable on update)
+    //   - borrowerName: string (1..120 chars)
+    //   - businessName: string (0..120 chars)
+    //   - phone: string (0..32 chars)
+    //   - notes: string (0..1000 chars)
+    //   - principal: number (> 0 and <= 100000000)
+    //   - totalRepayable: number (>= principal and <= 500000000)
+    //   - dailyInstallment: number (> 0 and <= totalRepayable)
+    //   - tenureDays: int (>= 1 and <= 3650)
+    //   - disbursedDate: string ('' or YYYY-MM-DD, 0..10 chars)
+    //   - startDate: string (YYYY-MM-DD, 10 chars)
+    //   - allowedMissedPerMonth: int (>= 0 and <= 31)
+    //   - graceBonusDays: int (>= 0 and <= 365)
+    //   - matchKeywords: list (size <= 30; embedded keyword strings)
+    //   - payments: list (size <= 2000; embedded payment maps to save reads)
+    //   - status: string (enum: 'active', 'completed', 'archived')
+    //   - createdAt: string (1..40 chars, immutable on update)
+    //   - updatedAt: string (1..40 chars)
+    //
+    // Collection: /users/{userId}/settings/{settingId}
+    // Document ID: MUST be 'preferences'
+    // Required fields (strict schema — no extra fields allowed):
+    //   - currencySymbol: string (1..5 chars)
+    //   - defaultAllowedMissedPerMonth: int (>= 0 and <= 31)
+    //   - updatedAt: string (1..40 chars)
+    //
+    // Note: Parent /users/{userId} documents are not accessed by the app and
+    // remain denied by default.
+    //
+    // ===============================================================
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    // Check if the request is from an authenticated user
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Check if the authenticated user owns the path scoped to userId
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Validate that all required keys are present in the provided data map
+    function hasRequiredFields(data, fields) {
+      return data.keys().hasAll(fields);
+    }
+
+    // Validate that no extraneous keys exist in the provided data map
+    function hasOnlyAllowedFields(data, fields) {
+      return data.keys().hasOnly(fields);
+    }
+
+    // Validate that the specified fields are unchanged between existing and incoming docs
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    // Validate a string's type and inclusive character length bounds
+    function isValidString(val, minLen, maxLen) {
+      return val is string &&
+        val.size() >= minLen &&
+        val.size() <= maxLen;
+    }
+
+    // Validate YYYY-MM-DD date string format.
+    // Note: validates format only, not calendar validity (e.g., accepts 2026-02-31).
+    function isValidDateOnly(dateStr) {
+      return dateStr is string &&
+        dateStr.size() == 10 &&
+        dateStr.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+
+    // Validate optional YYYY-MM-DD date string (empty string allowed)
+    function isValidOptionalDateOnly(dateStr) {
+      return dateStr is string &&
+        (dateStr == '' || isValidDateOnly(dateStr));
+    }
+
+    // Validate that a value is a list within maxSize
+    function isValidList(listVal, maxSize) {
+      return listVal is list && listVal.size() <= maxSize;
+    }
+
+    // Validate an int within inclusive [minVal, maxVal]
+    function isValidIntRange(val, minVal, maxVal) {
+      return val is int && val >= minVal && val <= maxVal;
+    }
+
+    // ===============================================================
+    // Domain Validators (invoked on BOTH create and update)
+    // ===============================================================
+
+    function isValidLoan(loanId, data) {
+      let allowedFields = [
+        'id',
+        'borrowerName',
+        'businessName',
+        'phone',
+        'notes',
+        'principal',
+        'totalRepayable',
+        'dailyInstallment',
+        'tenureDays',
+        'disbursedDate',
+        'startDate',
+        'allowedMissedPerMonth',
+        'graceBonusDays',
+        'matchKeywords',
+        'payments',
+        'status',
+        'createdAt',
+        'updatedAt'
+      ];
+
+      return hasRequiredFields(data, allowedFields) &&
+        hasOnlyAllowedFields(data, allowedFields) &&
+        isValidString(data.id, 1, 64) &&
+        data.id == loanId &&
+        isValidString(data.borrowerName, 1, 120) &&
+        isValidString(data.businessName, 0, 120) &&
+        isValidString(data.phone, 0, 32) &&
+        isValidString(data.notes, 0, 1000) &&
+        data.principal is number &&
+        data.principal > 0 &&
+        data.principal <= 100000000 &&
+        data.totalRepayable is number &&
+        data.totalRepayable >= data.principal &&
+        data.totalRepayable <= 500000000 &&
+        data.dailyInstallment is number &&
+        data.dailyInstallment > 0 &&
+        data.dailyInstallment <= data.totalRepayable &&
+        isValidIntRange(data.tenureDays, 1, 3650) &&
+        isValidOptionalDateOnly(data.disbursedDate) &&
+        isValidDateOnly(data.startDate) &&
+        isValidIntRange(data.allowedMissedPerMonth, 0, 31) &&
+        isValidIntRange(data.graceBonusDays, 0, 365) &&
+        isValidList(data.matchKeywords, 30) &&
+        (data.matchKeywords.size() == 0 || isValidString(data.matchKeywords[0], 0, 120)) &&
+        isValidList(data.payments, 2000) &&
+        (data.payments.size() == 0 || data.payments[0] is map) &&
+        data.status in ['active', 'completed', 'archived'] &&
+        isValidString(data.createdAt, 1, 40) &&
+        isValidString(data.updatedAt, 1, 40);
+    }
+
+    function isValidPreferences(data) {
+      let allowedFields = [
+        'currencySymbol',
+        'defaultAllowedMissedPerMonth',
+        'updatedAt'
+      ];
+
+      return hasRequiredFields(data, allowedFields) &&
+        hasOnlyAllowedFields(data, allowedFields) &&
+        isValidString(data.currencySymbol, 1, 5) &&
+        isValidIntRange(data.defaultAllowedMissedPerMonth, 0, 31) &&
+        isValidString(data.updatedAt, 1, 40);
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    // Private per-user loan documents (contains borrower PII — owner only)
+    match /users/{userId}/loans/{loanId} {
+      allow read: if isOwner(userId);
+      allow create: if isOwner(userId) &&
+        isValidLoan(loanId, request.resource.data);
+      allow update: if isOwner(userId) &&
+        isValidLoan(loanId, request.resource.data) &&
+        areImmutableFieldsUnchanged(['id', 'createdAt']);
+      allow delete: if isOwner(userId);
+    }
+
+    // Private per-user settings (only the 'preferences' doc is permitted)
+    match /users/{userId}/settings/{settingId} {
+      allow read: if isOwner(userId) && settingId == 'preferences';
+      allow create: if isOwner(userId) &&
+        settingId == 'preferences' &&
+        isValidPreferences(request.resource.data);
+      allow update: if isOwner(userId) &&
+        settingId == 'preferences' &&
+        isValidPreferences(request.resource.data);
+      allow delete: if isOwner(userId) && settingId == 'preferences';
+    }
+
+    // Default deny all other paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

@@ -61,6 +61,7 @@ class MainActivity : AppCompatActivity() {
     private var loansListener: ListenerRegistration? = null
     private var prefsListener: ListenerRegistration? = null
     private var cachedLoansJson: String = "[]"
+    private var hasLoadedLoans = false
     private var cachedPrefsJson: String = ""
     private var pageReady = false
     private var pendingOpenSmsModal = false
@@ -142,7 +143,9 @@ class MainActivity : AppCompatActivity() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
                 pageReady = true
-                pushLoansToWeb(cachedLoansJson)
+                if (hasLoadedLoans) {
+                    pushLoansToWeb(cachedLoansJson)
+                }
                 if (cachedPrefsJson.isNotBlank()) pushPrefsToWeb(cachedPrefsJson)
                 pushSyncStateToWeb()
                 if (pendingOpenSmsModal) {
@@ -223,6 +226,7 @@ class MainActivity : AppCompatActivity() {
         if (user == null) {
             stopFirestoreListeners()
             pageReady = false
+            hasLoadedLoans = false
             cachedLoansJson = "[]"
             cachedPrefsJson = ""
             loginContainer.visibility = View.VISIBLE
@@ -269,6 +273,7 @@ class MainActivity : AppCompatActivity() {
                     arr.put(obj)
                 }
                 cachedLoansJson = arr.toString()
+                hasLoadedLoans = true
                 if (pageReady) pushLoansToWeb(cachedLoansJson)
             }
 

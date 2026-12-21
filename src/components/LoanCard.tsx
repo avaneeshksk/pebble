@@ -8,7 +8,6 @@ import {
   ChevronDown,
   Clock,
   Edit3,
-  MessageSquareText,
   MoreHorizontal,
   Phone,
   Plus,
@@ -33,7 +32,6 @@ interface LoanCardProps {
   onOpenPaymentModal: (loan: Loan, dateISO: string, mode?: 'paid' | 'excused') => void;
   onDeletePaymentEntry: (loan: Loan, paymentId: string) => void;
   onEditLoan: (loan: Loan) => void;
-  onOpenSmsForLoan: (loan: Loan) => void;
   onAddBonusGrace: (loan: Loan, delta: number) => void;
   onToggleLoanStatus: (loan: Loan, nextStatus: Loan['status']) => void;
   onOpenCloseModal: (loan: Loan) => void;
@@ -128,7 +126,6 @@ export function LoanCard({
   onOpenPaymentModal,
   onDeletePaymentEntry,
   onEditLoan,
-  onOpenSmsForLoan,
   onAddBonusGrace,
   onToggleLoanStatus,
   onOpenCloseModal,
@@ -709,39 +706,31 @@ export function LoanCard({
               </div>
             </div>
 
-            {/* Compact Footer Actions */}
-            <div className="flex flex-wrap items-center justify-between gap-1.5">
-              <div className="flex flex-wrap items-center gap-1.5">
+            {/* Single-row Compact Footer Actions */}
+            <div className="flex flex-nowrap items-center justify-between gap-1 overflow-x-auto soft-scroll">
+              <div className="flex shrink-0 items-center gap-1">
                 <button
                   type="button"
                   onClick={() => onOpenPaymentModal(loan, todayDateISO, 'paid')}
-                  className="inline-flex items-center gap-1 rounded-lg bg-jade px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-jade-hover"
+                  className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-jade px-2 py-1.5 text-[11px] font-semibold text-white hover:bg-jade-hover"
                 >
                   <Plus className="h-3 w-3" /> Payment
                 </button>
                 <button
                   type="button"
-                  onClick={() => onOpenSmsForLoan(loan)}
-                  className="inline-flex items-center gap-1 rounded-lg border border-border-strong bg-surface px-2.5 py-1.5 text-[11px] font-semibold text-ink hover:bg-surface-muted"
-                >
-                  <MessageSquareText className="h-3 w-3 text-jade" />
-                  {loan.matchKeywords.length === 0 ? 'Add 1st SMS' : 'SMS'}
-                </button>
-                <button
-                  type="button"
                   onClick={() => onEditLoan(loan)}
-                  className="inline-flex items-center gap-1 rounded-lg border border-border-subtle bg-surface px-2.5 py-1.5 text-[11px] font-semibold text-ink-secondary hover:text-ink"
+                  className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-border-subtle bg-surface px-2 py-1.5 text-[11px] font-semibold text-ink-secondary hover:text-ink"
                 >
                   <Edit3 className="h-3 w-3" /> Edit
                 </button>
               </div>
 
-              <div className="flex flex-wrap items-center gap-1">
+              <div className="flex shrink-0 items-center gap-1">
                 {loan.status === 'active' ? (
                   <button
                     type="button"
                     onClick={() => onOpenCloseModal(loan)}
-                    className="inline-flex items-center gap-1 rounded-lg border border-border-subtle bg-surface px-2 py-1.5 text-[11px] font-medium text-ink-secondary hover:text-jade"
+                    className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-border-subtle bg-surface px-2 py-1.5 text-[11px] font-medium text-ink-secondary hover:text-jade"
                   >
                     <CheckCircle2 className="h-3 w-3" /> Close
                   </button>
@@ -749,7 +738,7 @@ export function LoanCard({
                   <button
                     type="button"
                     onClick={() => onToggleLoanStatus(loan, 'active')}
-                    className="inline-flex items-center gap-1 rounded-lg border border-border-subtle bg-surface px-2 py-1.5 text-[11px] font-medium text-ink-secondary hover:text-jade"
+                    className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-border-subtle bg-surface px-2 py-1.5 text-[11px] font-medium text-ink-secondary hover:text-jade"
                   >
                     <RotateCcw className="h-3 w-3" /> Reopen
                   </button>
@@ -758,7 +747,7 @@ export function LoanCard({
                 <button
                   type="button"
                   onClick={() => onToggleLoanStatus(loan, isArchived ? 'active' : 'archived')}
-                  className="inline-flex items-center gap-1 rounded-lg border border-border-subtle bg-surface px-2 py-1.5 text-[11px] font-medium text-ink-secondary hover:text-ink"
+                  className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-border-subtle bg-surface px-2 py-1.5 text-[11px] font-medium text-ink-secondary hover:text-ink"
                 >
                   <Archive className="h-3 w-3" /> {isArchived ? 'Restore' : 'Archive'}
                 </button>
@@ -767,12 +756,12 @@ export function LoanCard({
                   <button
                     type="button"
                     onClick={() => setConfirmDelete(true)}
-                    className="rounded-lg border border-border-subtle bg-surface px-2 py-1.5 text-[11px] font-medium text-ink-muted hover:border-rose-200 hover:bg-rose-soft hover:text-rose-accent"
+                    className="shrink-0 rounded-lg border border-border-subtle bg-surface px-2 py-1.5 text-[11px] font-medium text-ink-muted hover:border-rose-200 hover:bg-rose-soft hover:text-rose-accent"
                   >
                     <Trash2 className="h-3 w-3" />
                   </button>
                 ) : (
-                  <div className="flex items-center gap-1">
+                  <div className="flex shrink-0 items-center gap-1">
                     <button
                       type="button"
                       onClick={() => onDeleteLoan(loan)}

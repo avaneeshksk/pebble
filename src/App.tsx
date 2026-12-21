@@ -91,9 +91,28 @@ export function App() {
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState('');
 
-  const [loans, setLoans] = useState<Loan[]>(() =>
-    isNative || isFirebaseConfigured ? [] : loadLocalLoans(),
-  );
+  const [loans, setLoans] = useState<Loan[]>(() => {
+    if (isNative) {
+      const nu = getNativeUser();
+      if (nu) {
+        try {
+          const cached = localStorage.getItem(`pebble_cache_${nu.uid}`);
+          if (cached) return JSON.parse(cached) as Loan[];
+        } catch {
+          // ignore
+        }
+      }
+      return [];
+    }
+    return isFirebaseConfigured ? [] : loadLocalLoans();
+  });
+  const [loansLoaded, setLoansLoaded] = useState<boolean>(() => {
+    if (isNative) {
+      const nu = getNativeUser();
+      return Boolean(nu && localStorage.getItem(`pebble_cache_${nu.uid}`));
+    }
+    return !isFirebaseConfigured;
+  });
   const [expandedId, setExpandedId] = useState<string | null>(null);
 
   const [searchQuery, setSearchQuery] = useState('');
@@ -158,7 +177,16 @@ export function App() {
       try {
         const parsed = JSON.parse(loansJson) as Loan[];
         setLoans(parsed);
+        setLoansLoaded(true);
         setSyncError('');
+        const nu = getNativeUser();
+        if (nu) {
+          try {
+            localStorage.setItem(`pebble_cache_${nu.uid}`, loansJson);
+          } catch {
+            // ignore quota errors
+          }
+        }
       } catch {
         // ignore malformed push
       }
@@ -198,7 +226,20 @@ export function App() {
       setSyncError('');
       if (!nextUser) {
         setLoans([]);
+        setLoansLoaded(false);
         setExpandedId(null);
+      } else {
+        try {
+          const cached = localStorage.getItem(`pebble_cache_${nextUser.uid}`);
+          if (cached) {
+            setLoans(JSON.parse(cached) as Loan[]);
+            setLoansLoaded(true);
+          } else {
+            setLoansLoaded(false);
+          }
+        } catch {
+          setLoansLoaded(false);
+        }
       }
     });
     return unsub;
@@ -211,9 +252,16 @@ export function App() {
       user.uid,
       (cloudLoans) => {
         setLoans(cloudLoans);
+        setLoansLoaded(true);
         setSyncError('');
+        try {
+          localStorage.setItem(`pebble_cache_${user.uid}`, JSON.stringify(cloudLoans));
+        } catch {
+          // ignore quota errors
+        }
       },
       (err) => {
+        setLoansLoaded(true);
         setSyncError(err.message);
         notify('Unable to refresh right now. Check your connection.', 'error');
       },
@@ -633,10 +681,24 @@ export function App() {
 
   async function handleSignOut() {
     if (isNative) {
+      if (nativeUser) {
+        try {
+          localStorage.removeItem(`pebble_cache_${nativeUser.uid}`);
+        } catch {
+          // ignore
+        }
+      }
       window.PebbleNative?.signOut();
       return;
     }
     if (!auth) return;
+    if (user) {
+      try {
+        localStorage.removeItem(`pebble_cache_${user.uid}`);
+      } catch {
+        // ignore
+      }
+    }
     await signOut(auth);
     notify('Signed out.', 'info');
   }
@@ -936,9 +998,32 @@ export function App() {
         )}
 
         {/* Loan Cards */}
-        {!authReady ? (
-          <div className="rounded-2xl border border-border-subtle bg-surface p-8 text-center text-xs text-ink-muted">
-            Loading...
+        {!authReady || (isCloudMode && !loansLoaded && loans.length === 0) ? (
+          <div className="space-y-2.5" aria-busy="true" aria-label="Loading loans">
+            {/* Compact KPI skeleton */}
+            <div className="grid grid-cols-2 gap-2.5 sm:gap-3">
+              <div className="h-[104px] animate-pulse rounded-2xl border border-border-subtle bg-surface p-3" />
+              <div className="h-[104px] animate-pulse rounded-2xl border border-border-subtle bg-surface p-3" />
+            </div>
+            {/* Loan card skeletons */}
+            {[0, 1, 2].map((i) => (
+              <div
+                key={i}
+                className="flex items-center justify-between gap-3 rounded-2xl border border-border-subtle bg-surface px-4 py-4"
+              >
+                <div className="flex flex-1 items-center gap-3">
+                  <div className="h-9 w-9 animate-pulse rounded-xl bg-surface-muted" />
+                  <div className="flex-1 space-y-2">
+                    <div className="h-3.5 w-32 animate-pulse rounded bg-surface-muted" />
+                    <div className="h-2.5 w-44 animate-pulse rounded bg-surface-muted" />
+                  </div>
+                </div>
+                <div className="h-7 w-16 animate-pulse rounded-lg bg-surface-muted" />
+              </div>
+            ))}
+            <p className="pt-1 text-center text-[11px] font-medium text-ink-muted">
+              Loading your loans...
+            </p>
           </div>
         ) : visibleLoans.length === 0 ? (
           <div className="rounded-2xl border border-dashed border-border-strong bg-surface/80 px-5 py-12 text-center">
@@ -997,9 +1082,6 @@ export function App() {
                   setEditingLoan(loan);
                   setShowLoanModal(true);
                 }}
-                onOpenSmsForLoan={(loan) =>
-                  setSmsModalState({ open: true, initialText: '', forcedLoanId: loan.id })
-                }
                 onAddBonusGrace={handleAddBonusGrace}
                 onToggleLoanStatus={handleToggleLoanStatus}
                 onOpenCloseModal={handleOpenCloseModal}

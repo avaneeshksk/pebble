@@ -36,6 +36,7 @@ interface LoanCardProps {
   onOpenSmsForLoan: (loan: Loan) => void;
   onAddBonusGrace: (loan: Loan, delta: number) => void;
   onToggleLoanStatus: (loan: Loan, nextStatus: Loan['status']) => void;
+  onOpenCloseModal: (loan: Loan) => void;
   onDeleteLoan: (loan: Loan) => void;
 }
 
@@ -97,6 +98,12 @@ function DayStatusBadge({ status }: { status: DayRowStatus }) {
           <ShieldCheck className="h-2.5 w-2.5" /> Excused
         </span>
       );
+    case 'waived':
+      return (
+        <span className="inline-flex items-center gap-0.5 rounded-full bg-amber-soft px-1.5 py-0.5 text-[10px] font-semibold text-amber-accent">
+          Waived off
+        </span>
+      );
     case 'pending':
       return (
         <span className="inline-flex items-center gap-0.5 rounded-full bg-amber-soft/75 px-1.5 py-0.5 text-[10px] font-semibold text-amber-accent">
@@ -124,18 +131,22 @@ export function LoanCard({
   onOpenSmsForLoan,
   onAddBonusGrace,
   onToggleLoanStatus,
+  onOpenCloseModal,
   onDeleteLoan,
 }: LoanCardProps) {
   const { loan, metrics } = item;
-  const [showAllDays, setShowAllDays] = useState(false);
+  // Default to last 3 entries; each "Show more" click adds 5 more entries
+  const [visibleCount, setVisibleCount] = useState(3);
   const [ledgerFilter, setLedgerFilter] = useState<LedgerFilter>('all');
   const [confirmDelete, setConfirmDelete] = useState(false);
 
   const isDone = loan.status === 'completed' || metrics.isCompletedByPayment;
   const isArchived = loan.status === 'archived';
 
+  const isExpandedBeyond3 = visibleCount > 3;
+
   const filteredLedger =
-    showAllDays && ledgerFilter !== 'all'
+    isExpandedBeyond3 && ledgerFilter !== 'all'
       ? metrics.ledger.filter((row) => {
           if (ledgerFilter === 'missed') return row.status === 'missed';
           if (ledgerFilter === 'paid') {
@@ -146,11 +157,9 @@ export function LoanCard({
         })
       : metrics.ledger;
 
-  const visibleRows: DayLedgerEntry[] = showAllDays
-    ? filteredLedger
-    : metrics.ledger.slice(0, 3);
-
-  const hiddenDaysCount = Math.max(0, metrics.ledger.length - 3);
+  const visibleRows: DayLedgerEntry[] = filteredLedger.slice(0, visibleCount);
+  const remainingCount = Math.max(0, filteredLedger.length - visibleRows.length);
+  const nextBatch = Math.min(5, remainingCount);
 
   const principalReceivedPct =
     loan.totalRepayable > 0 ? (metrics.principalReceived / loan.totalRepayable) * 100 : 0;
@@ -283,7 +292,8 @@ export function LoanCard({
               </span>
             ) : metrics.todayStatus === 'paid' || metrics.todayStatus === 'overpaid' ? (
               <span className="inline-flex items-center gap-1 rounded-lg bg-jade-soft px-2.5 py-1 text-[11px] font-semibold text-jade tabular-nums">
-                <Check className="h-3 w-3" /> {formatCurrency(metrics.todayPaidAmount, currencySymbol)}
+                <Check className="h-3 w-3" />{' '}
+                {formatCurrency(metrics.todayPaidAmount, currencySymbol)}
               </span>
             ) : canQuickPayToday ? (
               <button
@@ -317,115 +327,152 @@ export function LoanCard({
         </div>
       </div>
 
-      {/* Smooth Downward Expanding Body — Compact, Fewer Cards */}
+      {/* Smooth Downward Expanding Body */}
       <div className="accordion-content" data-open={expanded}>
         <div className="accordion-inner">
           <div className="space-y-2.5 border-t border-border-subtle bg-canvas/50 px-3.5 pb-3.5 pt-3 sm:px-4">
-            {/* SINGLE Unified Summary + Terms Card */}
+            {/* Two Vertical Blocks: Left = Loan Details, Right = Current Status */}
             <div className="overflow-hidden rounded-xl border border-border-subtle bg-surface">
-              {/* Top row: Received vs Yet to Receive */}
-              <div className="grid grid-cols-2 divide-x divide-border-subtle">
-                <div className="px-3 py-2.5 tabular-nums">
-                  <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-wide text-jade">
-                    <span>Received</span>
-                    <span className="font-semibold text-ink-muted normal-case">
-                      {formatInstallmentCount(metrics.installmentsPaid)} paid
-                    </span>
+              <div className="grid grid-cols-2 divide-x divide-border-subtle text-[11px] tabular-nums">
+                {/* Block 1: Loan Details */}
+                <div className="space-y-1.5 px-3 py-2.5">
+                  <div className="text-[10px] font-bold uppercase tracking-wide text-ink-muted">
+                    Loan Details
                   </div>
-                  <div className="mt-0.5 text-base font-extrabold text-ink">
-                    {formatCurrency(metrics.totalReceived, currencySymbol)}
-                  </div>
-                  <div className="mt-0.5 text-[10px] text-ink-muted">
-                    P {formatCurrency(metrics.principalReceived, currencySymbol)} · I{' '}
-                    <span className="text-jade font-semibold">
-                      {formatCurrency(metrics.interestReceived, currencySymbol)}
-                    </span>
-                  </div>
-                </div>
 
-                <div className="px-3 py-2.5 tabular-nums">
-                  <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-wide text-ink-secondary">
-                    <span>Remaining</span>
-                    <span className="font-semibold text-ink-muted normal-case">
-                      {formatInstallmentCount(metrics.installmentsLeft)} left
+                  <div className="flex items-baseline justify-between gap-1">
+                    <span className="text-ink-secondary">Total</span>
+                    <span className="font-bold text-ink">
+                      {formatCurrency(loan.totalRepayable, currencySymbol)}
                     </span>
                   </div>
-                  <div className="mt-0.5 text-base font-extrabold text-ink">
-                    {formatCurrency(metrics.totalRemaining, currencySymbol)}
-                  </div>
-                  <div className="mt-0.5 text-[10px] text-ink-muted">
-                    P {formatCurrency(metrics.principalRemaining, currencySymbol)} · I{' '}
-                    {formatCurrency(metrics.interestRemaining, currencySymbol)}
-                  </div>
-                </div>
-              </div>
 
-              {/* Compact Divider Terms Grid (all details in one tight card!) */}
-              <div className="grid grid-cols-2 divide-x divide-y divide-border-subtle border-t border-border-subtle text-[11px] sm:grid-cols-4 tabular-nums">
-                <div className="px-3 py-2">
-                  <div className="text-[9px] font-semibold uppercase text-ink-muted">
-                    Principal / Total
-                  </div>
-                  <div className="mt-0.5 font-bold text-ink">
-                    {formatCurrency(loan.principal, currencySymbol)}
-                    <span className="font-normal text-ink-muted">
-                      {' '}
-                      / {formatCurrency(loan.totalRepayable, currencySymbol)}
+                  <div className="flex items-baseline justify-between gap-1">
+                    <span className="text-ink-secondary">Principal</span>
+                    <span className="font-semibold text-ink">
+                      {formatCurrency(loan.principal, currencySymbol)}
                     </span>
                   </div>
-                </div>
 
-                <div className="px-3 py-2">
-                  <div className="text-[9px] font-semibold uppercase text-ink-muted">
-                    Interest / Rate
-                  </div>
-                  <div className="mt-0.5 font-bold text-jade">
-                    {formatCurrency(metrics.interest, currencySymbol)}{' '}
-                    <span className="font-medium text-ink-muted">
-                      ({formatPercent(metrics.flatInterestRate)} ·{' '}
-                      {formatPercent(metrics.monthlyInterestRate)}/m)
+                  <div className="flex items-baseline justify-between gap-1">
+                    <span className="text-ink-secondary">Interest</span>
+                    <span className="font-semibold text-jade">
+                      {formatCurrency(metrics.interest, currencySymbol)}
                     </span>
                   </div>
-                </div>
 
-                <div className="px-3 py-2">
-                  <div className="text-[9px] font-semibold uppercase text-ink-muted">
-                    Tenure (Orig → Eff)
-                  </div>
-                  <div className="mt-0.5 font-bold text-ink">
-                    {formatDisplayDate(metrics.originalEndDate, { omitYear: true })}
-                    <span className="font-normal text-ink-muted"> → </span>
-                    <span className={metrics.tenureShiftDays > 0 ? 'text-rose-accent' : 'text-ink'}>
-                      {formatDisplayDate(metrics.effectiveEndDate, { omitYear: true })}
-                    </span>
-                  </div>
-                </div>
-
-                <div className="flex items-center justify-between gap-1 px-3 py-2">
-                  <div>
-                    <div className="text-[9px] font-semibold uppercase text-ink-muted">
-                      Missed / Grace
-                    </div>
-                    <div
-                      className={`mt-0.5 font-bold ${
-                        metrics.graceExceeded ? 'text-rose-accent' : 'text-ink'
-                      }`}
-                    >
-                      {metrics.missedDaysCount}
+                  <div className="flex items-baseline justify-between gap-1">
+                    <span className="text-ink-secondary">Rate</span>
+                    <span className="font-semibold text-ink text-right">
+                      {formatPercent(metrics.flatInterestRate)}
                       <span className="font-normal text-ink-muted">
-                        /{metrics.totalGraceAllowed}
-                        {metrics.excusedDaysCount > 0 ? ` (${metrics.excusedDaysCount} exc)` : ''}
+                        {' '}
+                        ({formatPercent(metrics.monthlyInterestRate)}/m)
+                      </span>
+                    </span>
+                  </div>
+
+                  <div className="border-t border-border-subtle/70 pt-1">
+                    <div className="text-[9px] font-semibold uppercase text-ink-muted">
+                      Tenure (From → To{metrics.tenureShiftDays !== 0 ? ' / Eff' : ''})
+                    </div>
+                    <div className="mt-0.5 font-bold text-ink leading-tight">
+                      {formatDisplayDate(loan.startDate, { omitYear: true })}
+                      <span className="font-normal text-ink-muted">→</span>
+                      {formatDisplayDate(metrics.originalEndDate, { omitYear: true })}
+                      {metrics.tenureShiftDays !== 0 && (
+                        <>
+                          <span className="font-normal text-ink-muted">/</span>
+                          <span
+                            className={
+                              metrics.tenureShiftDays > 0 ? 'text-rose-accent' : 'text-jade'
+                            }
+                          >
+                            {formatDisplayDate(metrics.effectiveEndDate, { omitYear: true })}
+                          </span>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Block 2: Current Status */}
+                <div className="space-y-2 px-3 py-2.5">
+                  <div className="text-[10px] font-bold uppercase tracking-wide text-ink-muted">
+                    Current Status
+                  </div>
+
+                  <div>
+                    <div className="flex items-baseline justify-between gap-1">
+                      <span className="text-ink-secondary">Received</span>
+                      <span className="font-bold text-ink">
+                        {formatCurrency(metrics.totalReceived, currencySymbol)}
+                      </span>
+                    </div>
+                    <div className="flex justify-between gap-1 text-[10px] text-ink-muted">
+                      <span>{formatInstallmentCount(metrics.installmentsPaid)} paid</span>
+                      <span>
+                        P {formatCurrency(metrics.principalReceived, currencySymbol)} · I{' '}
+                        <span className="text-jade font-semibold">
+                          {formatCurrency(metrics.interestReceived, currencySymbol)}
+                        </span>
                       </span>
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => onAddBonusGrace(loan, 1)}
-                    title="Grant +1 flexible grace day"
-                    className="rounded-md border border-border-subtle bg-canvas px-1.5 py-0.5 text-[9px] font-semibold text-ink-secondary hover:border-jade hover:text-jade"
-                  >
-                    +1 grace
-                  </button>
+
+                  <div>
+                    <div className="flex items-baseline justify-between gap-1">
+                      <span className="text-ink-secondary">Remaining</span>
+                      <span className="font-bold text-ink">
+                        {formatCurrency(metrics.totalRemaining, currencySymbol)}
+                      </span>
+                    </div>
+                    <div className="flex justify-between gap-1 text-[10px] text-ink-muted">
+                      <span>{formatInstallmentCount(metrics.installmentsLeft)} left</span>
+                      <span>
+                        P {formatCurrency(metrics.principalRemaining, currencySymbol)} · I{' '}
+                        {formatCurrency(metrics.interestRemaining, currencySymbol)}
+                      </span>
+                    </div>
+                    {metrics.totalWaived > 0 && (
+                      <div className="mt-0.5 text-[10px] font-semibold text-amber-accent">
+                        Waived {formatCurrency(metrics.totalWaived, currencySymbol)} (P{' '}
+                        {formatCurrency(metrics.principalWaived, currencySymbol)} · I{' '}
+                        {formatCurrency(metrics.interestWaived, currencySymbol)})
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="border-t border-border-subtle/70 pt-1.5">
+                    <div className="flex items-center justify-between gap-1">
+                      <div>
+                        <div className="text-[9px] font-semibold uppercase text-ink-muted">
+                          Missed Days
+                        </div>
+                        <div
+                          className={`mt-0.5 font-bold ${
+                            metrics.graceExceeded ? 'text-rose-accent' : 'text-ink'
+                          }`}
+                        >
+                          {metrics.missedDaysCount}
+                          <span className="font-normal text-ink-muted">
+                            /{metrics.totalGraceAllowed}
+                            {metrics.excusedDaysCount > 0
+                              ? ` (${metrics.excusedDaysCount} exc)`
+                              : ''}
+                          </span>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => onAddBonusGrace(loan, 1)}
+                        title="Grant +1 flexible grace day"
+                        className="rounded-md border border-border-subtle bg-canvas px-1.5 py-0.5 text-[9px] font-semibold text-ink-secondary hover:border-jade hover:text-jade"
+                      >
+                        +1 grace
+                      </button>
+                    </div>
+                  </div>
                 </div>
               </div>
 
@@ -442,7 +489,7 @@ export function LoanCard({
                   )}
                   {loan.matchKeywords.length > 0 && (
                     <span className="inline-flex flex-wrap items-center gap-1">
-                      SMS keys:
+                      Keys:
                       {loan.matchKeywords.slice(0, 3).map((kw) => (
                         <code
                           key={kw}
@@ -459,21 +506,19 @@ export function LoanCard({
               )}
             </div>
 
-            {/* Day-Wise Ledger (Last 3 days by default, latest on top) */}
+            {/* Day-Wise Ledger (Last 3 by default; centered Show more adds +5 each click) */}
             <div className="overflow-hidden rounded-xl border border-border-subtle bg-surface">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle px-3 py-2">
                 <div className="flex items-center gap-2">
                   <h4 className="text-[11px] font-bold uppercase tracking-wide text-ink">
                     Day-wise Ledger
                   </h4>
-                  <span className="rounded-full bg-surface-muted px-1.5 py-px text-[10px] font-semibold text-ink-secondary">
-                    {showAllDays
-                      ? `${filteredLedger.length} days`
-                      : `Last ${Math.min(3, metrics.ledger.length)}d`}
+                  <span className="rounded-full bg-surface-muted px-1.5 py-px text-[10px] font-semibold text-ink-secondary tabular-nums">
+                    {visibleRows.length}/{filteredLedger.length}
                   </span>
                 </div>
 
-                {showAllDays && (
+                {isExpandedBeyond3 && (
                   <div className="flex flex-wrap items-center gap-1">
                     {(
                       [
@@ -486,7 +531,10 @@ export function LoanCard({
                       <button
                         key={key}
                         type="button"
-                        onClick={() => setLedgerFilter(key)}
+                        onClick={() => {
+                          setLedgerFilter(key);
+                          setVisibleCount((prev) => Math.max(8, prev));
+                        }}
                         className={`rounded-md px-2 py-0.5 text-[10px] font-semibold transition ${
                           ledgerFilter === key
                             ? 'bg-ink text-white'
@@ -500,146 +548,162 @@ export function LoanCard({
                 )}
               </div>
 
-              <div className={showAllDays ? 'max-h-[340px] overflow-y-auto soft-scroll' : ''}>
-                <ul className="divide-y divide-border-subtle">
-                  {visibleRows.map((row) => (
-                    <li
-                      key={row.date}
-                      className={`flex items-center justify-between gap-2 px-3 py-2 ${
-                        row.status === 'missed'
-                          ? 'bg-rose-soft/18'
-                          : row.isToday && row.status === 'pending'
-                            ? 'bg-amber-soft/18'
-                            : ''
-                      }`}
-                    >
-                      <div className="flex min-w-0 items-center gap-2.5">
-                        <div className="w-[70px] shrink-0">
-                          <div className="text-[11px] font-bold text-ink tabular-nums">
-                            {formatDisplayDate(row.date, { omitYear: true })}
-                          </div>
-                          <div className="text-[10px] text-ink-muted">
-                            {row.isToday
-                              ? 'Today'
-                              : row.isYesterday
-                                ? 'Yesterday'
-                                : formatWeekday(row.date)}
-                          </div>
+              <ul className="divide-y divide-border-subtle">
+                {visibleRows.map((row) => (
+                  <li
+                    key={row.date}
+                    className={`flex items-center justify-between gap-2 px-3 py-2 ${
+                      row.status === 'missed'
+                        ? 'bg-rose-soft/18'
+                        : row.isToday && row.status === 'pending'
+                          ? 'bg-amber-soft/18'
+                          : ''
+                    }`}
+                  >
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <div className="w-[70px] shrink-0">
+                        <div className="text-[11px] font-bold text-ink tabular-nums">
+                          {formatDisplayDate(row.date, { omitYear: true })}
                         </div>
-                        <div className="min-w-0 flex-1">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <DayStatusBadge status={row.status} />
-                            {row.entries.some((e) => e.source === 'sms') && (
-                              <span className="rounded bg-surface-muted px-1 py-px font-mono text-[9px] text-ink-secondary">
-                                SMS
-                              </span>
-                            )}
-                            {row.paidAmount > 0 && (
-                              <span className="text-[10px] text-ink-muted tabular-nums">
-                                P {formatCurrency(row.principalComponent, currencySymbol)} · I{' '}
-                                {formatCurrency(row.interestComponent, currencySymbol)}
-                              </span>
-                            )}
-                          </div>
+                        <div className="text-[10px] text-ink-muted">
+                          {row.isToday
+                            ? 'Today'
+                            : row.isYesterday
+                              ? 'Yesterday'
+                              : formatWeekday(row.date)}
                         </div>
                       </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <DayStatusBadge status={row.status} />
+                          {row.entries.some((e) => e.source === 'sms') && (
+                            <span className="rounded bg-surface-muted px-1 py-px font-mono text-[9px] text-ink-secondary">
+                              SMS
+                            </span>
+                          )}
+                          {row.paidAmount > 0 && (
+                            <span className="text-[10px] text-ink-muted tabular-nums">
+                              P {formatCurrency(row.principalComponent, currencySymbol)} · I{' '}
+                              {formatCurrency(row.interestComponent, currencySymbol)}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
 
-                      <div className="flex items-center gap-1.5">
-                        <span
-                          className={`text-xs font-bold tabular-nums ${
-                            row.status === 'missed'
-                              ? 'text-rose-accent'
+                    <div className="flex items-center gap-1.5">
+                      <span
+                        className={`text-xs font-bold tabular-nums ${
+                          row.status === 'missed'
+                            ? 'text-rose-accent'
+                            : row.status === 'waived'
+                              ? 'text-amber-accent'
                               : row.paidAmount > 0
                                 ? 'text-ink'
                                 : 'text-ink-muted font-medium'
-                          }`}
-                        >
-                          {row.paidAmount > 0
-                            ? formatCurrency(row.paidAmount, currencySymbol)
+                        }`}
+                      >
+                        {row.paidAmount > 0
+                          ? formatCurrency(row.paidAmount, currencySymbol)
+                          : row.status === 'waived'
+                            ? formatCurrency(
+                                row.entries
+                                  .filter((e) => e.status === 'waived')
+                                  .reduce((s, e) => s + e.amount, 0),
+                                currencySymbol,
+                              )
                             : row.status === 'missed'
                               ? formatCurrency(0, currencySymbol)
                               : row.status === 'prestart'
                                 ? '—'
                                 : formatCurrency(row.expectedAmount, currencySymbol)}
-                        </span>
+                      </span>
 
-                        {(row.status === 'missed' ||
-                          row.status === 'pending' ||
-                          row.status === 'partial' ||
-                          row.status === 'prestart') && (
-                          <>
+                      {(row.status === 'missed' ||
+                        row.status === 'pending' ||
+                        row.status === 'partial' ||
+                        row.status === 'prestart') && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => onQuickMarkPaid(loan, row.date)}
+                            className="rounded-md bg-jade-soft px-2 py-0.5 text-[10px] font-semibold text-jade hover:bg-jade hover:text-white"
+                          >
+                            Paid
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onOpenPaymentModal(loan, row.date, 'paid')}
+                            className="rounded-md border border-border-subtle px-1 py-0.5 text-ink-secondary hover:text-ink"
+                            title="Custom amount or excuse day"
+                          >
+                            <MoreHorizontal className="h-3 w-3" />
+                          </button>
+                        </>
+                      )}
+
+                      {(row.status === 'paid' ||
+                        row.status === 'overpaid' ||
+                        row.status === 'excused' ||
+                        row.status === 'waived') && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onOpenPaymentModal(
+                                loan,
+                                row.date,
+                                row.status === 'excused' ? 'excused' : 'paid',
+                              )
+                            }
+                            className="rounded-md border border-border-subtle p-1 text-ink-secondary hover:text-ink"
+                            title="Edit entry"
+                          >
+                            <Edit3 className="h-2.5 w-2.5" />
+                          </button>
+                          {row.entries.length === 1 && (
                             <button
                               type="button"
-                              onClick={() => onQuickMarkPaid(loan, row.date)}
-                              className="rounded-md bg-jade-soft px-2 py-0.5 text-[10px] font-semibold text-jade hover:bg-jade hover:text-white"
+                              onClick={() => onDeletePaymentEntry(loan, row.entries[0].id)}
+                              className="rounded-md border border-border-subtle p-1 text-ink-muted hover:border-rose-200 hover:bg-rose-soft hover:text-rose-accent"
+                              title="Delete entry"
                             >
-                              Paid
+                              <Trash2 className="h-2.5 w-2.5" />
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => onOpenPaymentModal(loan, row.date, 'paid')}
-                              className="rounded-md border border-border-subtle px-1 py-0.5 text-ink-secondary hover:text-ink"
-                              title="Custom amount or excuse day"
-                            >
-                              <MoreHorizontal className="h-3 w-3" />
-                            </button>
-                          </>
-                        )}
+                          )}
+                        </>
+                      )}
+                    </div>
+                  </li>
+                ))}
+              </ul>
 
-                        {(row.status === 'paid' ||
-                          row.status === 'overpaid' ||
-                          row.status === 'excused') && (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                onOpenPaymentModal(
-                                  loan,
-                                  row.date,
-                                  row.status === 'excused' ? 'excused' : 'paid',
-                                )
-                              }
-                              className="rounded-md border border-border-subtle p-1 text-ink-secondary hover:text-ink"
-                              title="Edit entry"
-                            >
-                              <Edit3 className="h-2.5 w-2.5" />
-                            </button>
-                            {row.entries.length === 1 && (
-                              <button
-                                type="button"
-                                onClick={() => onDeletePaymentEntry(loan, row.entries[0].id)}
-                                className="rounded-md border border-border-subtle p-1 text-ink-muted hover:border-rose-200 hover:bg-rose-soft hover:text-rose-accent"
-                                title="Delete entry"
-                              >
-                                <Trash2 className="h-2.5 w-2.5" />
-                              </button>
-                            )}
-                          </>
-                        )}
-                      </div>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-
-              {(hiddenDaysCount > 0 || showAllDays) && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowAllDays((prev) => !prev);
-                    setLedgerFilter('all');
-                  }}
-                  className="flex w-full items-center justify-center gap-1 border-t border-border-subtle bg-surface-muted/45 py-2 text-[11px] font-semibold text-jade hover:bg-jade-soft/50"
-                >
-                  <ChevronDown
-                    className={`h-3 w-3 transition-transform duration-200 ${
-                      showAllDays ? 'rotate-180' : ''
-                    }`}
-                  />
-                  {showAllDays
-                    ? 'Show last 3 days'
-                    : `Show all ${metrics.ledger.length} days (+${hiddenDaysCount})`}
-                </button>
+              {/* Centered Show more (+5 per click) / Show less bar */}
+              {(remainingCount > 0 || isExpandedBeyond3) && (
+                <div className="flex items-center justify-center gap-3 border-t border-border-subtle bg-surface-muted/45 px-3 py-2">
+                  {remainingCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setVisibleCount((prev) => prev + 5)}
+                      className="inline-flex items-center gap-1 rounded-lg bg-surface px-3 py-1 text-[11px] font-semibold text-jade shadow-2xs ring-1 ring-border-subtle transition hover:bg-jade-soft/60"
+                    >
+                      <ChevronDown className="h-3 w-3" />
+                      Show more ({nextBatch})
+                    </button>
+                  )}
+                  {isExpandedBeyond3 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setVisibleCount(3);
+                        setLedgerFilter('all');
+                      }}
+                      className="text-[11px] font-medium text-ink-muted hover:text-ink"
+                    >
+                      Show last 3
+                    </button>
+                  )}
+                </div>
               )}
             </div>
 
@@ -674,7 +738,7 @@ export function LoanCard({
                 {loan.status === 'active' ? (
                   <button
                     type="button"
-                    onClick={() => onToggleLoanStatus(loan, 'completed')}
+                    onClick={() => onOpenCloseModal(loan)}
                     className="inline-flex items-center gap-1 rounded-lg border border-border-subtle bg-surface px-2 py-1.5 text-[11px] font-medium text-ink-secondary hover:text-jade"
                   >
                     <CheckCircle2 className="h-3 w-3" /> Close

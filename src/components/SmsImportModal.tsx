@@ -29,6 +29,7 @@ interface SmsImportModalProps {
   initialText?: string;
   forcedLoanId?: string | null;
   onClose: () => void;
+  onRequestNewLoanForExtra: (loan: Loan, extraAmount: number, date: string) => void;
   onCommitPayments: (
     updates: Array<{
       loanId: string;
@@ -48,6 +49,7 @@ export function SmsImportModal({
   initialText = '',
   forcedLoanId = null,
   onClose,
+  onRequestNewLoanForExtra,
   onCommitPayments,
 }: SmsImportModalProps) {
   const isNative = isAndroidNativeApp();
@@ -201,21 +203,49 @@ export function SmsImportModal({
 
   function handleCommit() {
     if (readyItems.length === 0) return;
-    onCommitPayments(
-      readyItems.map((item) => ({
-        loanId: item.matchedLoanId!,
-        date: item.date,
-        amount: item.amount!,
-        ref: item.ref,
-        rawMessage: item.rawMessage,
-        note: item.senderHint
-          ? `SMS · ${item.senderHint}`
-          : item.vpaHint
-            ? `SMS · ${item.vpaHint}`
-            : 'Bank SMS',
-        learnedKeys: getNewKeysForLoan(item.matchedLoanId, item.extractedKeys),
-      })),
-    );
+    const updates: Array<{
+      loanId: string;
+      date: string;
+      amount: number;
+      ref: string;
+      rawMessage: string;
+      note: string;
+      learnedKeys: string[];
+    }> = [];
+
+    for (const item of readyItems) {
+      if (item.allocations && item.allocations.length >= 2) {
+        const pendingAllocs = item.allocations.filter((a) => !a.isDuplicate);
+        for (const alloc of pendingAllocs) {
+          updates.push({
+            loanId: alloc.loanId,
+            date: item.date,
+            amount: alloc.amount,
+            ref: item.ref,
+            rawMessage: item.rawMessage,
+            note: `Split from ${formatCurrency(item.amount ?? alloc.amount, currencySymbol)} SMS`,
+            learnedKeys: getNewKeysForLoan(alloc.loanId, item.extractedKeys),
+          });
+        }
+      } else {
+        updates.push({
+          loanId: item.matchedLoanId!,
+          date: item.date,
+          amount: item.amount!,
+          ref: item.ref,
+          rawMessage: item.rawMessage,
+          note: item.senderHint
+            ? `SMS · ${item.senderHint}`
+            : item.vpaHint
+              ? `SMS · ${item.vpaHint}`
+              : 'Bank SMS',
+          learnedKeys: getNewKeysForLoan(item.matchedLoanId, item.extractedKeys),
+        });
+      }
+    }
+
+    if (updates.length === 0) return;
+    onCommitPayments(updates);
     onClose();
   }
 
@@ -292,9 +322,9 @@ export function SmsImportModal({
                     type="button"
                     onClick={() => window.PebbleNative?.openBatterySettings()}
                     className="inline-flex items-center gap-1 rounded-lg border border-border-subtle bg-surface px-2 py-1 text-[10px] font-semibold text-ink-secondary hover:text-ink"
-                    title="Set Unrestricted battery for reliable background listening"
+                    title="Keep payment detection active in the background"
                   >
-                    <BatteryCharging className="h-3 w-3" /> Battery
+                    <BatteryCharging className="h-3 w-3" /> Keep active
                   </button>
                   <button
                     type="button"
@@ -538,6 +568,60 @@ export function SmsImportModal({
                           >
                             {item.rawMessage}
                           </p>
+
+                          {/* Consolidated multi-loan split preview */}
+                          {item.allocations && item.allocations.length >= 2 && (
+                            <div className="flex flex-wrap items-center gap-1.5 rounded-lg bg-jade-soft/45 px-2.5 py-1.5 text-[10px] text-ink">
+                              <span className="font-bold text-jade">Auto-split:</span>
+                              {item.allocations.map((alloc) => (
+                                <span
+                                  key={alloc.loanId}
+                                  className={`rounded px-1.5 py-0.5 font-semibold tabular-nums ${
+                                    alloc.isDuplicate
+                                      ? 'bg-surface-muted text-ink-muted line-through'
+                                      : 'bg-surface text-ink shadow-2xs'
+                                  }`}
+                                >
+                                  {formatCurrency(alloc.amount, currencySymbol)} → {alloc.borrowerName}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+
+                          {/* Extra payment than installment -> New loan prompt */}
+                          {!isDebit &&
+                            !item.allocations &&
+                            item.extraAmount &&
+                            item.extraAmount > 0 &&
+                            item.matchedLoanId &&
+                            (() => {
+                              const matchedLoan = loans.find((l) => l.id === item.matchedLoanId);
+                              if (!matchedLoan) return null;
+                              return (
+                                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-soft/45 px-2.5 py-1.5 text-[11px] text-ink">
+                                  <span>
+                                    <strong>
+                                      {formatCurrency(item.extraAmount, currencySymbol)} extra
+                                    </strong>{' '}
+                                    from {matchedLoan.borrowerName} — new loan granted?
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      onClose();
+                                      onRequestNewLoanForExtra(
+                                        matchedLoan,
+                                        item.extraAmount!,
+                                        item.date,
+                                      );
+                                    }}
+                                    className="rounded-md bg-amber-accent px-2 py-0.5 text-[10px] font-semibold text-white hover:opacity-90"
+                                  >
+                                    Add Loan
+                                  </button>
+                                </div>
+                              );
+                            })()}
                         </div>
                       </div>
                     </li>
@@ -571,8 +655,7 @@ export function SmsImportModal({
             {!isNative && (
               <p className="mt-2 inline-flex items-start gap-1.5 text-[10px] text-ink-muted">
                 <Smartphone className="h-3.5 w-3.5 shrink-0 mt-0.5 text-jade" />
-                For automatic background SMS reading, use the Pebble Android app (your APK syncs
-                directly to this ledger).
+                Tip: Use the Pebble mobile app to automatically detect incoming payment SMS alerts.
               </p>
             )}
           </div>

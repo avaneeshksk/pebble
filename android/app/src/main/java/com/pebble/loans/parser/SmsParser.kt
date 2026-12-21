@@ -130,6 +130,65 @@ object SmsParser {
         return result
     }
 
+    /** Find all active loans belonging to the same borrower (same name, phone, or shared UPI/VPA key). */
+    fun getBorrowerActiveLoans(anchor: Loan, allLoans: List<Loan>): List<Loan> {
+        val nameNorm = anchor.borrowerName.trim().lowercase(Locale.ROOT)
+        val phoneDigits = anchor.phone.filter { it.isDigit() }.takeLast(10)
+        val vpaKeys = anchor.matchKeywords
+            .map { it.trim().lowercase(Locale.ROOT) }
+            .filter { it.contains('@') }
+            .toSet()
+
+        return allLoans
+            .filter { it.status == "active" }
+            .filter { cand ->
+                if (cand.id == anchor.id) return@filter true
+                if (nameNorm.isNotEmpty() && cand.borrowerName.trim().lowercase(Locale.ROOT) == nameNorm) return@filter true
+                val candPhone = cand.phone.filter { it.isDigit() }.takeLast(10)
+                if (phoneDigits.length >= 8 && candPhone == phoneDigits) return@filter true
+                if (vpaKeys.isNotEmpty() && cand.matchKeywords.any { vpaKeys.contains(it.trim().lowercase(Locale.ROOT)) }) return@filter true
+                false
+            }
+            .sortedBy { it.startDate }
+    }
+
+    /** Match a consolidated payment (e.g. 600 + 400 = 1000) to a subset of active loans for the same borrower. */
+    fun findConsolidatedSplit(amount: Double, group: List<Loan>): List<Loan>? {
+        if (group.size < 2 || amount <= 0.0) return null
+        val totalAll = group.sumOf { it.dailyInstallment }
+        if (abs(totalAll - amount) < 0.01) return group
+
+        val limited = group.take(8)
+        val n = limited.size
+        var bestSubset: List<Loan>? = null
+        for (mask in 1 until (1 shl n)) {
+            val subset = mutableListOf<Loan>()
+            var sum = 0.0
+            for (i in 0 until n) {
+                if ((mask and (1 shl i)) != 0) {
+                    subset.add(limited[i])
+                    sum += limited[i].dailyInstallment
+                }
+            }
+            if (subset.size >= 2 && abs(sum - amount) < 0.01) {
+                if (bestSubset == null || subset.size < bestSubset.size) {
+                    bestSubset = subset
+                }
+            }
+        }
+        return bestSubset
+    }
+
+    fun isDuplicateOnLoan(loan: Loan, date: String, amount: Double, ref: String): Boolean {
+        val refLower = ref.trim().lowercase(Locale.ROOT)
+        if (refLower.length >= 6) {
+            if (loan.payments.any { it.ref.trim().lowercase(Locale.ROOT) == refLower }) return true
+        }
+        return loan.payments.any {
+            it.status == "paid" && it.date == date && abs(it.amount - amount) < 0.01
+        }
+    }
+
     private fun extractDirection(text: String): String {
         val cMatch = creditRegex.find(text)?.range?.first ?: -1
         val dMatch = debitRegex.find(text)?.range?.first ?: -1

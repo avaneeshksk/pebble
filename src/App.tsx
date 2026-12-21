@@ -7,14 +7,14 @@ import {
   signOut,
 } from 'firebase/auth';
 import {
-  Cloud,
-  Database,
+  AlertTriangle,
   MessageSquareText,
   Plus,
   Search,
   Settings,
   ShieldCheck,
   Sparkles,
+  X,
 } from 'lucide-react';
 import {
   Loan,
@@ -40,7 +40,7 @@ import {
   nativeSavePreferences,
   nativeUpsertLoan,
 } from './lib/nativeBridge';
-import { mergeKeywords } from './lib/smsParser';
+import { detectExtraPayments, mergeKeywords } from './lib/smsParser';
 import {
   batchUpsertCloudLoans,
   deleteCloudLoan,
@@ -58,6 +58,7 @@ import { LoanCard } from './components/LoanCard';
 import { LoanFormModal } from './components/LoanFormModal';
 import { SmsImportModal } from './components/SmsImportModal';
 import { PaymentModal } from './components/PaymentModal';
+import { CloseLoanModal } from './components/CloseLoanModal';
 import { SettingsModal } from './components/SettingsModal';
 
 type FilterTab = 'active' | 'pending' | 'grace' | 'completed' | 'all' | 'archived';
@@ -90,11 +91,7 @@ export function App() {
     isNative || isFirebaseConfigured ? [] : loadLocalLoans(),
   );
   const [preferences, setPreferences] = useState<UserPreferences>(() => loadLocalPreferences());
-  const [expandedIds, setExpandedIds] = useState<Set<string>>(() => {
-    if (isNative || isFirebaseConfigured) return new Set();
-    const initial = loadLocalLoans();
-    return initial.length > 0 ? new Set([initial[0].id]) : new Set();
-  });
+  const [expandedId, setExpandedId] = useState<string | null>(null);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [filterTab, setFilterTab] = useState<FilterTab>('active');
@@ -102,6 +99,16 @@ export function App() {
 
   const [showLoanModal, setShowLoanModal] = useState(false);
   const [editingLoan, setEditingLoan] = useState<Loan | null>(null);
+  const [loanPrefill, setLoanPrefill] = useState<{
+    borrowerName: string;
+    businessName: string;
+    phone: string;
+    matchKeywords: string[];
+    dailyInstallment?: number;
+    startDate?: string;
+    notes?: string;
+  } | null>(null);
+  const [dismissedExtraKeys, setDismissedExtraKeys] = useState<Set<string>>(() => new Set());
 
   const [smsModalState, setSmsModalState] = useState<{
     open: boolean;
@@ -114,6 +121,8 @@ export function App() {
     date: string;
     mode: PaymentStatus;
   } | null>(null);
+
+  const [closeLoanId, setCloseLoanId] = useState<string | null>(null);
 
   const [showSettings, setShowSettings] = useState(false);
   const [toast, setToast] = useState<ToastState | null>(null);
@@ -147,10 +156,6 @@ export function App() {
         const parsed = JSON.parse(loansJson) as Loan[];
         setLoans(parsed);
         setSyncError('');
-        setExpandedIds((prev) => {
-          if (prev.size > 0 || parsed.length === 0) return prev;
-          return new Set([parsed[0].id]);
-        });
       } catch {
         // ignore malformed push
       }
@@ -190,7 +195,7 @@ export function App() {
       setSyncError('');
       if (!nextUser) {
         setLoans([]);
-        setExpandedIds(new Set());
+        setExpandedId(null);
       }
     });
     return unsub;
@@ -204,14 +209,10 @@ export function App() {
       (cloudLoans) => {
         setLoans(cloudLoans);
         setSyncError('');
-        setExpandedIds((prev) => {
-          if (prev.size > 0 || cloudLoans.length === 0) return prev;
-          return new Set([cloudLoans[0].id]);
-        });
       },
       (err) => {
         setSyncError(err.message);
-        notify('Firestore sync error — check rules/connection.', 'error');
+        notify('Unable to refresh right now. Check your connection.', 'error');
       },
     );
     const unsubPrefs = subscribeUserPreferences(user.uid, (cloudPrefs) => {
@@ -245,7 +246,7 @@ export function App() {
           await upsertCloudLoan(user.uid, clean);
         } catch (err) {
           notify(
-            err instanceof Error ? `Cloud save failed: ${err.message}` : 'Cloud save failed.',
+            err instanceof Error ? `Could not save changes: ${err.message}` : 'Could not save changes.',
             'error',
           );
         }
@@ -286,6 +287,12 @@ export function App() {
   const summary = useMemo(
     () => computePortfolioSummary(loansWithMetrics, todayISO),
     [loansWithMetrics, todayISO],
+  );
+
+  const extraPaymentAlerts = useMemo(
+    () =>
+      detectExtraPayments(loans, todayISO).filter((a) => !dismissedExtraKeys.has(a.key)),
+    [loans, todayISO, dismissedExtraKeys],
   );
 
   const tabCounts = useMemo(() => {
@@ -370,19 +377,13 @@ export function App() {
   }, [loansWithMetrics, searchQuery, filterTab, sortBy]);
 
   function toggleExpand(loanId: string) {
-    setExpandedIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(loanId)) next.delete(loanId);
-      else next.add(loanId);
-      return next;
-    });
+    setExpandedId((prev) => (prev === loanId ? null : loanId));
   }
 
   function handleSaveLoan(savedLoan: Loan) {
     const isNew = !loans.some((l) => l.id === savedLoan.id);
     void persistLoan(savedLoan);
     if (isNew) {
-      setExpandedIds((prev) => new Set([savedLoan.id, ...prev]));
       setFilterTab('active');
       notify(`Added ${savedLoan.borrowerName}.`);
     } else {
@@ -482,6 +483,48 @@ export function App() {
     );
   }
 
+  function handleRequestNewLoanForExtra(anchorLoan: Loan, extraAmount: number, date: string) {
+    setEditingLoan(null);
+    setLoanPrefill({
+      borrowerName: anchorLoan.borrowerName,
+      businessName: anchorLoan.businessName,
+      phone: anchorLoan.phone,
+      matchKeywords: anchorLoan.matchKeywords,
+      dailyInstallment: extraAmount,
+      startDate: date,
+      notes: 'Additional loan',
+    });
+    setShowLoanModal(true);
+  }
+
+  function handleOpenCloseModal(loan: Loan) {
+    const m = computeLoanMetrics(loan, todayISO);
+    if (m.totalRemaining <= 0.01) {
+      handleToggleLoanStatus(loan, 'completed');
+      return;
+    }
+    setCloseLoanId(loan.id);
+  }
+
+  function handleConfirmClose(loan: Loan, entry: PaymentEntry, markCompleted: boolean) {
+    const updatedLoan: Loan = {
+      ...loan,
+      payments: [...loan.payments, entry],
+      status: markCompleted ? 'completed' : loan.status,
+      updatedAt: new Date().toISOString(),
+    };
+    const m = computeLoanMetrics(updatedLoan, todayISO);
+    if (m.isCompletedByPayment) {
+      updatedLoan.status = 'completed';
+    }
+    void persistLoan(updatedLoan);
+    notify(
+      entry.status === 'waived'
+        ? `Waived ${formatCurrency(entry.amount, preferences.currencySymbol)} for ${loan.borrowerName}.`
+        : `Settled ${formatCurrency(entry.amount, preferences.currencySymbol)} for ${loan.borrowerName}.`,
+    );
+  }
+
   function handleCommitSmsPayments(
     updates: Array<{
       loanId: string;
@@ -555,7 +598,6 @@ export function App() {
       void batchUpsertCloudLoans(user.uid, updatedLoans);
     }
 
-    setExpandedIds((prev) => new Set([...groupedPayments.keys(), ...prev]));
     const learnedSuffix =
       totalNewKeysLearned > 0
         ? ` · Learned ${totalNewKeysLearned} ${totalNewKeysLearned === 1 ? 'key' : 'keys'}`
@@ -577,13 +619,13 @@ export function App() {
   }
 
   async function handleSignInEmail(email: string, password: string, isSignup: boolean) {
-    if (!auth) throw new Error('Firebase Auth not configured.');
+    if (!auth) throw new Error('Sign-in is currently unavailable.');
     if (isSignup) {
       await createUserWithEmailAndPassword(auth, email, password);
     } else {
       await signInWithEmailAndPassword(auth, email, password);
     }
-    notify(isSignup ? 'Account created & synced!' : 'Signed in!');
+    notify(isSignup ? 'Welcome to Pebble!' : 'Signed in!');
   }
 
   async function handleSignOut() {
@@ -634,6 +676,10 @@ export function App() {
 
   const activePaymentLoan = paymentModalState
     ? loans.find((l) => l.id === paymentModalState.loanId) ?? null
+    : null;
+
+  const activeCloseLoan = closeLoanId
+    ? loansWithMetrics.find((x) => x.loan.id === closeLoanId) ?? null
     : null;
 
   // Web-only Email/Password Login Screen (Android skips this completely — uses single native login!)
@@ -696,7 +742,7 @@ export function App() {
               }}
               className="font-medium text-jade hover:underline"
             >
-              {authIsSignup ? 'Already have an account? Sign in' : 'Create free account'}
+              {authIsSignup ? 'Already have an account? Sign in' : 'Create account'}
             </button>
             <span className="inline-flex items-center gap-1 text-[11px] text-ink-muted">
               <ShieldCheck className="h-3.5 w-3.5 text-jade" /> Private
@@ -715,28 +761,7 @@ export function App() {
           <div className="flex items-center gap-2">
             <img src="/pebble.svg" alt="Pebble" className="h-8 w-8 rounded-xl shadow-xs" />
             <div className="leading-tight">
-              <div className="flex items-center gap-1.5">
-                <h1 className="text-base font-extrabold tracking-tight text-ink">Pebble</h1>
-                <button
-                  type="button"
-                  onClick={() => setShowSettings(true)}
-                  className={`hidden items-center gap-1 rounded-full border px-2 py-px text-[10px] font-semibold sm:inline-flex ${
-                    isCloudMode
-                      ? 'border-jade/25 bg-jade-soft text-jade'
-                      : 'border-border-subtle bg-surface text-ink-secondary'
-                  }`}
-                >
-                  {isCloudMode ? (
-                    <>
-                      <Cloud className="h-2.5 w-2.5" /> Synced
-                    </>
-                  ) : (
-                    <>
-                      <Database className="h-2.5 w-2.5" /> Local
-                    </>
-                  )}
-                </button>
-              </div>
+              <h1 className="text-base font-extrabold tracking-tight text-ink">Pebble</h1>
             </div>
           </div>
 
@@ -755,6 +780,7 @@ export function App() {
               type="button"
               onClick={() => {
                 setEditingLoan(null);
+                setLoanPrefill(null);
                 setShowLoanModal(true);
               }}
               className="inline-flex h-9 items-center gap-1 rounded-xl bg-jade px-3 text-xs font-semibold text-white shadow-xs hover:bg-jade-hover active:scale-[0.98]"
@@ -778,13 +804,62 @@ export function App() {
       <main className="mx-auto max-w-5xl space-y-3.5 px-3.5 pt-3.5 sm:px-5">
         {syncError && (
           <div className="rounded-xl border border-rose-200 bg-rose-soft/60 px-3.5 py-2 text-xs font-medium text-rose-accent">
-            Sync warning: {syncError}
+            Connection issue: {syncError}
           </div>
         )}
 
         {/* Two compact half-sized KPI cards */}
         {loans.length > 0 && (
           <PortfolioStats summary={summary} currencySymbol={preferences.currencySymbol} />
+        )}
+
+        {/* Extra Payment -> New Loan Prompt Banner */}
+        {extraPaymentAlerts.length > 0 && (
+          <div className="space-y-2">
+            {extraPaymentAlerts.map((alert) => (
+              <div
+                key={alert.key}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-soft/50 px-3.5 py-2.5 text-xs text-ink"
+              >
+                <div className="flex min-w-0 items-start gap-2">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-accent" />
+                  <p className="leading-snug tabular-nums">
+                    Extra than installment payment received from{' '}
+                    <strong className="font-bold">{alert.anchorLoan.borrowerName}</strong> (
+                    {formatCurrency(alert.amountReceived, preferences.currencySymbol)} vs{' '}
+                    {formatCurrency(alert.expectedDailySum, preferences.currencySymbol)}/day). Has
+                    a new loan been granted to{' '}
+                    <strong className="font-bold">{alert.anchorLoan.borrowerName}</strong>?
+                  </p>
+                </div>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleRequestNewLoanForExtra(
+                        alert.anchorLoan,
+                        alert.extraAmount,
+                        alert.date,
+                      )
+                    }
+                    className="rounded-lg bg-amber-accent px-3 py-1.5 text-[11px] font-semibold text-white hover:opacity-90"
+                  >
+                    Add Loan
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setDismissedExtraKeys((prev) => new Set([...prev, alert.key]))
+                    }
+                    className="rounded-lg p-1 text-ink-muted hover:bg-surface hover:text-ink"
+                    aria-label="Dismiss"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
         )}
 
         {/* Filter Tabs + Search + Sort */}
@@ -908,7 +983,7 @@ export function App() {
                 key={item.loan.id}
                 item={item}
                 currencySymbol={preferences.currencySymbol}
-                expanded={expandedIds.has(item.loan.id)}
+                expanded={expandedId === item.loan.id}
                 onToggleExpand={() => toggleExpand(item.loan.id)}
                 onQuickMarkPaid={handleQuickMarkPaid}
                 onOpenPaymentModal={(loan, date, mode = 'paid') =>
@@ -924,6 +999,7 @@ export function App() {
                 }
                 onAddBonusGrace={handleAddBonusGrace}
                 onToggleLoanStatus={handleToggleLoanStatus}
+                onOpenCloseModal={handleOpenCloseModal}
                 onDeleteLoan={(loan) => void removeLoan(loan.id)}
               />
             ))}
@@ -935,11 +1011,13 @@ export function App() {
       {showLoanModal && (
         <LoanFormModal
           existingLoan={editingLoan}
+          prefill={loanPrefill}
           currencySymbol={preferences.currencySymbol}
           defaultAllowedMissedPerMonth={preferences.defaultAllowedMissedPerMonth}
           onClose={() => {
             setShowLoanModal(false);
             setEditingLoan(null);
+            setLoanPrefill(null);
           }}
           onSave={handleSaveLoan}
         />
@@ -952,6 +1030,7 @@ export function App() {
           initialText={smsModalState.initialText}
           forcedLoanId={smsModalState.forcedLoanId}
           onClose={() => setSmsModalState({ open: false, initialText: '', forcedLoanId: null })}
+          onRequestNewLoanForExtra={handleRequestNewLoanForExtra}
           onCommitPayments={handleCommitSmsPayments}
         />
       )}
@@ -965,6 +1044,16 @@ export function App() {
           onClose={() => setPaymentModalState(null)}
           onAddEntry={handleAddPaymentEntry}
           onDeleteEntry={handleDeletePaymentEntry}
+        />
+      )}
+
+      {activeCloseLoan && (
+        <CloseLoanModal
+          loan={activeCloseLoan.loan}
+          remainingAmount={activeCloseLoan.metrics.totalRemaining}
+          currencySymbol={preferences.currencySymbol}
+          onClose={() => setCloseLoanId(null)}
+          onConfirmClose={handleConfirmClose}
         />
       )}
 

@@ -11,7 +11,7 @@ import java.time.Instant
 import java.util.UUID
 
 sealed class AutoLogResult {
-    data class Logged(val borrowerName: String, val amount: Double, val date: String, val learnedNewKey: Boolean) : AutoLogResult()
+    data class Logged(val borrowerName: String, val amount: Double, val date: String, val learnedNewKey: Boolean, val splitCount: Int = 1) : AutoLogResult()
     data class Unmatched(val amount: Double, val date: String, val hint: String) : AutoLogResult()
     data class Duplicate(val borrowerName: String, val amount: Double, val date: String) : AutoLogResult()
     object Ignored : AutoLogResult()
@@ -72,12 +72,41 @@ object FirestoreSync {
             val loan = loans.firstOrNull { it.id == parsed.matchedLoanId }
                 ?: return AutoLogResult.Unmatched(parsed.amount!!, parsed.date, senderAddress)
 
+            // Check if this borrower has 2+ active loans matching a consolidated amount (e.g. 600 + 400 = 1000)
+            val borrowerGroup = SmsParser.getBorrowerActiveLoans(loan, loans)
+            val splitLoans = SmsParser.findConsolidatedSplit(parsed.amount!!, borrowerGroup)
+            if (splitLoans != null) {
+                var loggedCount = 0
+                var learnedAny = false
+                val totalAmtText = if (parsed.amount % 1.0 == 0.0) "₹${parsed.amount.toInt()}" else "₹${parsed.amount}"
+                for (splitLoan in splitLoans) {
+                    if (SmsParser.isDuplicateOnLoan(splitLoan, parsed.date, splitLoan.dailyInstallment, parsed.ref)) {
+                        continue
+                    }
+                    val splitParsed = parsed.copy(amount = splitLoan.dailyInstallment)
+                    val learned = logPaymentToLoan(uid, splitLoan, splitParsed, "Split from $totalAmtText SMS")
+                    if (learned) learnedAny = true
+                    loggedCount += 1
+                }
+                if (loggedCount == 0) {
+                    return AutoLogResult.Duplicate(loan.borrowerName, parsed.amount, parsed.date)
+                }
+                return AutoLogResult.Logged(
+                    borrowerName = loan.borrowerName,
+                    amount = parsed.amount,
+                    date = parsed.date,
+                    learnedNewKey = learnedAny,
+                    splitCount = loggedCount,
+                )
+            }
+
             val learnedNew = logPaymentToLoan(uid, loan, parsed)
             AutoLogResult.Logged(
                 borrowerName = loan.borrowerName,
                 amount = parsed.amount!!,
                 date = parsed.date,
                 learnedNewKey = learnedNew,
+                splitCount = 1,
             )
         } catch (e: Exception) {
             AutoLogResult.Error(e.message ?: "Sync failed")
@@ -94,7 +123,12 @@ object FirestoreSync {
         return logPaymentToLoan(uid, freshLoan, parsed)
     }
 
-    private suspend fun logPaymentToLoan(uid: String, loan: Loan, parsed: ParsedSms): Boolean {
+    private suspend fun logPaymentToLoan(
+        uid: String,
+        loan: Loan,
+        parsed: ParsedSms,
+        customNote: String? = null,
+    ): Boolean {
         val nowIso = Instant.now().toString()
         val entry = PaymentEntry(
             id = "sms_${System.currentTimeMillis().toString(36)}_${UUID.randomUUID().toString().take(6)}",
@@ -103,11 +137,11 @@ object FirestoreSync {
             status = "paid",
             source = "sms",
             ref = parsed.ref.take(100),
-            note = when {
+            note = (customNote ?: when {
                 parsed.vpaHint.isNotBlank() -> "Auto SMS · ${parsed.vpaHint}"
                 parsed.senderHint.isNotBlank() -> "Auto SMS · ${parsed.senderHint}"
                 else -> "Auto SMS"
-            }.take(300),
+            }).take(300),
             rawMessage = parsed.rawMessage.take(600),
             createdAt = nowIso,
         )

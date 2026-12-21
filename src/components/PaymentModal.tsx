@@ -228,7 +228,9 @@ export function PaymentModal({
                       <span className="font-semibold text-ink">
                         {entry.status === 'excused'
                           ? 'Excused'
-                          : formatCurrency(entry.amount, currencySymbol)}
+                          : entry.status === 'waived'
+                            ? `Waived ${formatCurrency(entry.amount, currencySymbol)}`
+                            : formatCurrency(entry.amount, currencySymbol)}
                       </span>
                       <span className="ml-1.5 text-[11px] text-ink-muted uppercase">
                         {entry.source}

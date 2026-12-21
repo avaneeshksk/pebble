@@ -1,6 +1,6 @@
-import { Loan, ParsedSmsCandidate } from '../types';
-import { getTodayISO, isValidISODate } from './date';
-import { generateId } from './loanMath';
+import { ExtraPaymentAlert, Loan, ParsedSmsCandidate, SmsSplitAllocation } from '../types';
+import { addDays, getTodayISO, isValidISODate } from './date';
+import { generateId, round2 } from './loanMath';
 
 const MONTH_MAP: Record<string, string> = {
   jan: '01',
@@ -489,6 +489,144 @@ function detectDuplicate(
   return { isDuplicate: false, reason: '' };
 }
 
+/** Find all active loans belonging to the same borrower (same name, phone, or shared UPI/VPA key). */
+export function getBorrowerActiveLoans(anchorLoan: Loan, allLoans: Loan[]): Loan[] {
+  const nameNorm = anchorLoan.borrowerName.trim().toLowerCase();
+  const phoneDigits = anchorLoan.phone.replace(/\D/g, '').slice(-10);
+  const vpaKeys = new Set(
+    anchorLoan.matchKeywords
+      .map((k) => k.trim().toLowerCase())
+      .filter((k) => k.includes('@')),
+  );
+
+  return allLoans
+    .filter((l) => l.status === 'active')
+    .filter((candidate) => {
+      if (candidate.id === anchorLoan.id) return true;
+      if (nameNorm && candidate.borrowerName.trim().toLowerCase() === nameNorm) return true;
+      const candPhone = candidate.phone.replace(/\D/g, '').slice(-10);
+      if (phoneDigits.length >= 8 && candPhone === phoneDigits) return true;
+      if (
+        vpaKeys.size > 0 &&
+        candidate.matchKeywords.some((k) => vpaKeys.has(k.trim().toLowerCase()))
+      ) {
+        return true;
+      }
+      return false;
+    })
+    .sort((a, b) => a.startDate.localeCompare(b.startDate));
+}
+
+/**
+ * If a borrower has 2+ active loans and sent a single consolidated amount (e.g. 600 + 400 = 1000),
+ * return the exact subset of loans whose daily installments add up to `amount`.
+ */
+export function findConsolidatedSplit(amount: number, group: Loan[]): Loan[] | null {
+  if (group.length < 2 || amount <= 0) return null;
+
+  // Fast path: matches ALL active loans for this borrower
+  const totalAll = group.reduce((sum, l) => sum + l.dailyInstallment, 0);
+  if (Math.abs(totalAll - amount) < 0.01) {
+    return group;
+  }
+
+  // Subset search across up to 8 active loans (prefers 2-loan splits, then 3+)
+  const limited = group.slice(0, 8);
+  const n = limited.length;
+  let bestSubset: Loan[] | null = null;
+  for (let mask = 1; mask < 1 << n; mask += 1) {
+    const subset: Loan[] = [];
+    let sum = 0;
+    for (let i = 0; i < n; i += 1) {
+      if (mask & (1 << i)) {
+        subset.push(limited[i]);
+        sum += limited[i].dailyInstallment;
+      }
+    }
+    if (subset.length >= 2 && Math.abs(sum - amount) < 0.01) {
+      if (!bestSubset || subset.length < bestSubset.length) {
+        bestSubset = subset;
+      }
+    }
+  }
+  return bestSubset;
+}
+
+function isDuplicateOnLoan(
+  loan: Loan,
+  date: string,
+  amount: number,
+  ref: string,
+): boolean {
+  const refLower = ref.trim().toLowerCase();
+  if (refLower.length >= 6) {
+    if (loan.payments.some((p) => p.ref && p.ref.trim().toLowerCase() === refLower)) {
+      return true;
+    }
+  }
+  return loan.payments.some(
+    (p) => p.status === 'paid' && p.date === date && Math.abs(p.amount - amount) < 0.01,
+  );
+}
+
+/**
+ * Scan recent payments (last 10 days) for any borrower who paid MORE than their
+ * combined active daily installments — surfacing a prompt asking if a new loan was granted.
+ */
+export function detectExtraPayments(
+  loans: Loan[],
+  todayISO: string = getTodayISO(),
+): ExtraPaymentAlert[] {
+  const cutoffISO = addDays(todayISO, -10);
+  const alerts: ExtraPaymentAlert[] = [];
+  const seenGroups = new Set<string>();
+
+  for (const loan of loans) {
+    if (loan.status !== 'active') continue;
+    const group = getBorrowerActiveLoans(loan, loans);
+    const groupKey = group
+      .map((l) => l.id)
+      .sort()
+      .join('|');
+    if (seenGroups.has(groupKey)) continue;
+    seenGroups.add(groupKey);
+
+    const expectedDailySum = round2(group.reduce((s, l) => s + l.dailyInstallment, 0));
+    if (expectedDailySum <= 0) continue;
+
+    // Group paid entries by date across all active loans of this borrower
+    const byDate = new Map<string, number>();
+    for (const gLoan of group) {
+      for (const p of gLoan.payments) {
+        if (p.status !== 'paid' || p.date < cutoffISO) continue;
+        // Skip final settlement manual close notes
+        if (p.note && /final settlement/i.test(p.note)) continue;
+        byDate.set(p.date, round2((byDate.get(p.date) ?? 0) + p.amount));
+      }
+    }
+
+    // Find latest date where total received exceeded expectedDailySum
+    const datesDesc = Array.from(byDate.keys()).sort((a, b) => b.localeCompare(a));
+    for (const date of datesDesc) {
+      const totalAmt = byDate.get(date) ?? 0;
+      const extra = round2(totalAmt - expectedDailySum);
+      if (extra > 1) {
+        alerts.push({
+          key: `${groupKey}_${date}_${totalAmt}`,
+          anchorLoan: group[0],
+          date,
+          amountReceived: totalAmt,
+          expectedDailySum,
+          extraAmount: extra,
+        });
+        break;
+      }
+    }
+  }
+
+  return alerts;
+}
+
 export function parseSmsBatch(
   rawInput: string,
   loans: Loan[],
@@ -507,7 +645,7 @@ export function parseSmsBatch(
     const senderHint = extractSenderHint(rawMessage);
     const extractedKeys = extractSenderKeysFromMessage(rawMessage);
 
-    const match = matchMessageToLoan(
+    let match = matchMessageToLoan(
       rawMessage.toLowerCase(),
       amount,
       vpaHint,
@@ -516,7 +654,82 @@ export function parseSmsBatch(
       options?.forcedLoanId,
     );
 
-    const dup = detectDuplicate(match.loanId, date, amount, ref, loans);
+    let allocations: SmsSplitAllocation[] | undefined;
+    let extraAmount: number | undefined;
+    let dup = detectDuplicate(match.loanId, date, amount, ref, loans);
+
+    // Check consolidated multi-loan split for the same borrower (e.g. 600 + 400 = 1000)
+    if (direction !== 'debit' && amount !== null && match.loanId) {
+      const anchor = loans.find((l) => l.id === match.loanId);
+      if (anchor) {
+        const group = getBorrowerActiveLoans(anchor, loans);
+        const splitLoans = findConsolidatedSplit(amount, group);
+        if (splitLoans) {
+          allocations = splitLoans.map((sl) => ({
+            loanId: sl.id,
+            borrowerName: sl.borrowerName,
+            dailyInstallment: sl.dailyInstallment,
+            amount: sl.dailyInstallment,
+            isDuplicate: isDuplicateOnLoan(sl, date, sl.dailyInstallment, ref),
+          }));
+          const allDup = allocations.every((a) => a.isDuplicate);
+          const anyDup = allocations.some((a) => a.isDuplicate);
+          dup = {
+            isDuplicate: allDup,
+            reason: allDup
+              ? 'All split installments already logged'
+              : anyDup
+                ? 'Part of split already logged'
+                : '',
+          };
+          match = {
+            loanId: splitLoans[0].id,
+            confidence: 'high',
+            reason: `Split (${splitLoans.map((s) => s.dailyInstallment).join(' + ')})`,
+          };
+        } else {
+          // Check if amount exceeds combined daily installments for this borrower
+          const groupDailySum = round2(group.reduce((s, l) => s + l.dailyInstallment, 0));
+          if (amount > groupDailySum + 1) {
+            extraAmount = round2(amount - groupDailySum);
+          }
+        }
+      }
+    }
+
+    // Also try matching an unmatched amount directly to a borrower group's combined sum
+    if (direction !== 'debit' && amount !== null && !match.loanId && !options?.forcedLoanId) {
+      const seenGroups = new Set<string>();
+      for (const l of loans) {
+        if (l.status !== 'active') continue;
+        const group = getBorrowerActiveLoans(l, loans);
+        const gk = group.map((g) => g.id).sort().join('|');
+        if (seenGroups.has(gk)) continue;
+        seenGroups.add(gk);
+        const splitLoans = findConsolidatedSplit(amount, group);
+        if (splitLoans) {
+          allocations = splitLoans.map((sl) => ({
+            loanId: sl.id,
+            borrowerName: sl.borrowerName,
+            dailyInstallment: sl.dailyInstallment,
+            amount: sl.dailyInstallment,
+            isDuplicate: isDuplicateOnLoan(sl, date, sl.dailyInstallment, ref),
+          }));
+          const allDup = allocations.every((a) => a.isDuplicate);
+          dup = {
+            isDuplicate: allDup,
+            reason: allDup ? 'All split installments already logged' : '',
+          };
+          match = {
+            loanId: splitLoans[0].id,
+            confidence: 'medium',
+            reason: `Combined ${splitLoans.map((s) => s.dailyInstallment).join(' + ')}`,
+          };
+          break;
+        }
+      }
+    }
+
     const isDebit = direction === 'debit';
     const shouldAutoSelect =
       !isDebit && !dup.isDuplicate && amount !== null && match.loanId !== null;
@@ -535,6 +748,8 @@ export function parseSmsBatch(
       matchedLoanId: match.loanId,
       matchConfidence: match.confidence,
       matchReason: match.reason,
+      allocations,
+      extraAmount,
       isDuplicate: dup.isDuplicate,
       duplicateReason: dup.reason,
       selected: shouldAutoSelect,

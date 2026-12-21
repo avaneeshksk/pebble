@@ -35,9 +35,10 @@ class SmsReceiver : BroadcastReceiver() {
                 when (val result = FirestoreSync.processIncomingSms(body, sender, timestampMs)) {
                     is AutoLogResult.Logged -> {
                         val amtText = formatAmt(result.amount)
+                        val suffix = if (result.splitCount > 1) " (split ×${result.splitCount})" else ""
                         ActivityLogStore.append(
                             context,
-                            "Logged $amtText → ${result.borrowerName} (${result.date})",
+                            "Logged $amtText → ${result.borrowerName}$suffix (${result.date})",
                         )
                         NotificationHelper.showLogged(
                             context,
@@ -45,6 +46,7 @@ class SmsReceiver : BroadcastReceiver() {
                             result.amount,
                             result.date,
                             result.learnedNewKey,
+                            result.splitCount,
                         )
                     }
 
@@ -65,7 +67,7 @@ class SmsReceiver : BroadcastReceiver() {
                     }
 
                     is AutoLogResult.Error -> {
-                        ActivityLogStore.append(context, "Sync error: ${result.message}")
+                        ActivityLogStore.append(context, "Could not process alert")
                     }
 
                     AutoLogResult.Ignored, AutoLogResult.NotSignedIn -> Unit

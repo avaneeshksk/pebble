@@ -17,9 +17,13 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
@@ -68,8 +72,22 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
+
+        // Ensure dark icons on light status/navigation bar and pad root away from system bars
+        val controller = WindowInsetsControllerCompat(window, window.decorView)
+        controller.isAppearanceLightStatusBars = true
+        controller.isAppearanceLightNavigationBars = true
+        val rootContainer = findViewById<View>(R.id.rootContainer)
+        ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { view, windowInsets ->
+            val insets = windowInsets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout(),
+            )
+            view.setPadding(insets.left, insets.top, insets.right, insets.bottom)
+            WindowInsetsCompat.CONSUMED
+        }
 
         auth = FirebaseAuth.getInstance()
         db = FirebaseFirestore.getInstance()
@@ -493,7 +511,7 @@ class MainActivity : AppCompatActivity() {
                         .set(loan.toFirestoreMap())
                         .await()
                 } catch (e: Exception) {
-                    pushToastToWeb("Save failed: ${e.message}")
+                    pushToastToWeb("Could not save changes. Please try again.")
                 }
             }
         }
@@ -512,7 +530,7 @@ class MainActivity : AppCompatActivity() {
                     }
                     batch.commit().await()
                 } catch (e: Exception) {
-                    pushToastToWeb("Batch save failed: ${e.message}")
+                    pushToastToWeb("Could not save changes. Please try again.")
                 }
             }
         }
@@ -527,7 +545,7 @@ class MainActivity : AppCompatActivity() {
                         .delete()
                         .await()
                 } catch (e: Exception) {
-                    pushToastToWeb("Delete failed: ${e.message}")
+                    pushToastToWeb("Could not delete loan. Please try again.")
                 }
             }
         }
@@ -548,7 +566,7 @@ class MainActivity : AppCompatActivity() {
                         .set(data)
                         .await()
                 } catch (e: Exception) {
-                    pushToastToWeb("Preferences failed: ${e.message}")
+                    pushToastToWeb("Could not save settings. Please try again.")
                 }
             }
         }

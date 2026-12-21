@@ -26,10 +26,21 @@ object NotificationHelper {
         manager.createNotificationChannel(channel)
     }
 
-    fun showLogged(context: Context, borrowerName: String, amount: Double, date: String, learnedNewKey: Boolean) {
+    fun showLogged(
+        context: Context,
+        borrowerName: String,
+        amount: Double,
+        date: String,
+        learnedNewKey: Boolean,
+        splitCount: Int = 1,
+    ) {
         val amtText = if (amount % 1.0 == 0.0) "₹${amount.toInt()}" else "₹$amount"
         val body = buildString {
-            append("Logged $amtText for $borrowerName ($date)")
+            if (splitCount > 1) {
+                append("Logged $amtText split across $splitCount loans for $borrowerName ($date)")
+            } else {
+                append("Logged $amtText for $borrowerName ($date)")
+            }
             if (learnedNewKey) append(" · Learned sender key")
         }
         notify(context, "Installment Recorded", body, openSms = false)

@@ -68,6 +68,7 @@ export function computeLoanMetrics(loan: Loan, todayISO: string = getTodayISO())
   // Group payments by date
   const paymentsByDate = new Map<string, PaymentEntry[]>();
   let totalPaidRaw = 0;
+  let totalWaivedRaw = 0;
   let lastPaymentDate: string | null = null;
 
   for (const entry of loan.payments) {
@@ -82,6 +83,11 @@ export function computeLoanMetrics(loan: Loan, todayISO: string = getTodayISO())
       if (!lastPaymentDate || entry.date > lastPaymentDate) {
         lastPaymentDate = entry.date;
       }
+    } else if (entry.status === 'waived' && entry.amount > 0) {
+      totalWaivedRaw += entry.amount;
+      if (!lastPaymentDate || entry.date > lastPaymentDate) {
+        lastPaymentDate = entry.date;
+      }
     }
   }
 
@@ -90,13 +96,22 @@ export function computeLoanMetrics(loan: Loan, todayISO: string = getTodayISO())
   const principalReceived = Math.min(principal, round2(cappedReceived * principalRatio));
   const interestReceived = round2(Math.max(0, cappedReceived - principalReceived));
 
-  const totalRemaining = round2(Math.max(0, totalRepayable - totalReceived));
-  const principalRemaining = round2(Math.max(0, principal - principalReceived));
-  const interestRemaining = round2(Math.max(0, interest - interestReceived));
+  const remainingBeforeWaive = round2(Math.max(0, totalRepayable - totalReceived));
+  const totalWaived = round2(Math.min(totalWaivedRaw, remainingBeforeWaive));
+  const principalWaived = Math.min(
+    round2(Math.max(0, principal - principalReceived)),
+    round2(totalWaived * principalRatio),
+  );
+  const interestWaived = round2(Math.max(0, totalWaived - principalWaived));
+
+  const totalRemaining = round2(Math.max(0, remainingBeforeWaive - totalWaived));
+  const principalRemaining = round2(Math.max(0, principal - principalReceived - principalWaived));
+  const interestRemaining = round2(Math.max(0, interest - interestReceived - interestWaived));
 
   const installmentsPaid = totalReceived / dailyInstallment;
   const installmentsLeft = totalRemaining / dailyInstallment;
-  const progressPercent = totalRepayable > 0 ? Math.min(100, (totalReceived / totalRepayable) * 100) : 0;
+  const progressPercent =
+    totalRepayable > 0 ? Math.min(100, ((totalReceived + totalWaived) / totalRepayable) * 100) : 0;
   const isCompletedByPayment = totalRemaining <= 0.01;
 
   // Today's status
@@ -182,6 +197,7 @@ export function computeLoanMetrics(loan: Loan, todayISO: string = getTodayISO())
       entries.reduce((sum, e) => sum + (e.status === 'paid' ? e.amount : 0), 0),
     );
     const hasExcused = entries.some((e) => e.status === 'excused');
+    const hasWaived = entries.some((e) => e.status === 'waived');
     const isToday = cursor === todayISO;
     const daysAgo = diffDays(todayISO, cursor);
     const isYesterday = daysAgo === 1;
@@ -193,6 +209,8 @@ export function computeLoanMetrics(loan: Loan, todayISO: string = getTodayISO())
     if (paidAmount >= dailyInstallment - 0.01) {
       status = paidAmount > dailyInstallment + 0.01 ? 'overpaid' : 'paid';
       fullPaidDaysCount += 1;
+    } else if (hasWaived && paidAmount <= 0) {
+      status = 'waived';
     } else if (paidAmount > 0) {
       status = 'partial';
     } else if (hasExcused) {
@@ -273,6 +291,9 @@ export function computeLoanMetrics(loan: Loan, todayISO: string = getTodayISO())
     totalReceived,
     principalReceived,
     interestReceived,
+    totalWaived,
+    principalWaived,
+    interestWaived,
     totalRemaining,
     principalRemaining,
     interestRemaining,
@@ -308,6 +329,9 @@ export function computePortfolioSummary(
   let totalReceived = 0;
   let principalReceived = 0;
   let interestReceived = 0;
+  let totalWaived = 0;
+  let principalWaived = 0;
+  let interestWaived = 0;
   let totalRemaining = 0;
   let principalRemaining = 0;
   let interestRemaining = 0;
@@ -326,6 +350,9 @@ export function computePortfolioSummary(
     totalReceived += metrics.totalReceived;
     principalReceived += metrics.principalReceived;
     interestReceived += metrics.interestReceived;
+    totalWaived += metrics.totalWaived;
+    principalWaived += metrics.principalWaived;
+    interestWaived += metrics.interestWaived;
     totalRemaining += metrics.totalRemaining;
     principalRemaining += metrics.principalRemaining;
     interestRemaining += metrics.interestRemaining;
@@ -360,6 +387,9 @@ export function computePortfolioSummary(
     totalReceived: round2(totalReceived),
     principalReceived: round2(principalReceived),
     interestReceived: round2(interestReceived),
+    totalWaived: round2(totalWaived),
+    principalWaived: round2(principalWaived),
+    interestWaived: round2(interestWaived),
     totalRemaining: round2(totalRemaining),
     principalRemaining: round2(principalRemaining),
     interestRemaining: round2(interestRemaining),

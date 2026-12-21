@@ -1,6 +1,6 @@
 export type LoanStatus = 'active' | 'completed' | 'archived';
 
-export type PaymentStatus = 'paid' | 'excused';
+export type PaymentStatus = 'paid' | 'excused' | 'waived';
 
 export type PaymentSource = 'manual' | 'sms' | 'csv';
 
@@ -61,6 +61,7 @@ export type DayRowStatus =
   | 'partial'
   | 'missed'
   | 'excused'
+  | 'waived'
   | 'pending'
   | 'prestart';
 
@@ -97,6 +98,10 @@ export interface LoanMetrics {
   totalReceived: number;
   principalReceived: number;
   interestReceived: number;
+
+  totalWaived: number;
+  principalWaived: number;
+  interestWaived: number;
 
   totalRemaining: number;
   principalRemaining: number;
@@ -144,6 +149,9 @@ export interface PortfolioSummary {
   totalReceived: number;
   principalReceived: number;
   interestReceived: number;
+  totalWaived: number;
+  principalWaived: number;
+  interestWaived: number;
   totalRemaining: number;
   principalRemaining: number;
   interestRemaining: number;
@@ -153,6 +161,23 @@ export interface PortfolioSummary {
   todayActiveDueCount: number;
   graceExceededCount: number;
   totalMissedCount: number;
+}
+
+export interface SmsSplitAllocation {
+  loanId: string;
+  borrowerName: string;
+  dailyInstallment: number;
+  amount: number;
+  isDuplicate: boolean;
+}
+
+export interface ExtraPaymentAlert {
+  key: string;
+  anchorLoan: Loan;
+  date: string;
+  amountReceived: number;
+  expectedDailySum: number;
+  extraAmount: number;
 }
 
 export interface ParsedSmsCandidate {
@@ -170,6 +195,10 @@ export interface ParsedSmsCandidate {
   matchedLoanId: string | null;
   matchConfidence: 'high' | 'medium' | 'low' | 'none';
   matchReason: string;
+  /** Present when a single SMS amount matches the sum of 2+ active loans for the same borrower */
+  allocations?: SmsSplitAllocation[];
+  /** Amount received above the borrower's combined active daily installments */
+  extraAmount?: number;
   isDuplicate: boolean;
   duplicateReason: string;
   selected: boolean;

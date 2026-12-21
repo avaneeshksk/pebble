@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/rootContainer"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="@color/canvas">
@@ -33,7 +34,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="6dp"
             android:gravity="center"
-            android:text="Sign in once with your Email &amp; Password to open your ledger and enable automatic SMS reading."
+            android:text="Track daily installments and detect payment alerts automatically."
             android:textColor="@color/ink_muted"
             android:textSize="13sp" />
 

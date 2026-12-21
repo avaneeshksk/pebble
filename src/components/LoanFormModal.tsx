@@ -15,6 +15,15 @@ type CalcMode = 'daily' | 'total' | 'rate';
 
 interface LoanFormModalProps {
   existingLoan?: Loan | null;
+  prefill?: {
+    borrowerName: string;
+    businessName: string;
+    phone: string;
+    matchKeywords: string[];
+    dailyInstallment?: number;
+    startDate?: string;
+    notes?: string;
+  } | null;
   currencySymbol: string;
   defaultAllowedMissedPerMonth: number;
   onClose: () => void;
@@ -31,6 +40,7 @@ const TENURE_PRESETS = [
 
 export function LoanFormModal({
   existingLoan,
+  prefill = null,
   currencySymbol,
   defaultAllowedMissedPerMonth,
   onClose,
@@ -39,23 +49,40 @@ export function LoanFormModal({
   const isEditing = Boolean(existingLoan);
   const today = getTodayISO();
 
-  const [borrowerName, setBorrowerName] = useState(existingLoan?.borrowerName ?? '');
-  const [businessName, setBusinessName] = useState(existingLoan?.businessName ?? '');
-  const [phone, setPhone] = useState(existingLoan?.phone ?? '');
-  const [notes, setNotes] = useState(existingLoan?.notes ?? '');
+  const [borrowerName, setBorrowerName] = useState(
+    existingLoan?.borrowerName ?? prefill?.borrowerName ?? '',
+  );
+  const [businessName, setBusinessName] = useState(
+    existingLoan?.businessName ?? prefill?.businessName ?? '',
+  );
+  const [phone, setPhone] = useState(existingLoan?.phone ?? prefill?.phone ?? '');
+  const [notes, setNotes] = useState(existingLoan?.notes ?? prefill?.notes ?? '');
 
+  const suggestedDaily = prefill?.dailyInstallment;
   const [principalStr, setPrincipalStr] = useState(
-    existingLoan ? String(existingLoan.principal) : '30000',
+    existingLoan
+      ? String(existingLoan.principal)
+      : suggestedDaily
+        ? String(Math.round(suggestedDaily * 50))
+        : '30000',
   );
   const [tenureDaysStr, setTenureDaysStr] = useState(
     existingLoan ? String(existingLoan.tenureDays) : '60',
   );
   const [calcMode, setCalcMode] = useState<CalcMode>('daily');
   const [dailyStr, setDailyStr] = useState(
-    existingLoan ? String(existingLoan.dailyInstallment) : '600',
+    existingLoan
+      ? String(existingLoan.dailyInstallment)
+      : suggestedDaily
+        ? String(suggestedDaily)
+        : '600',
   );
   const [totalStr, setTotalStr] = useState(
-    existingLoan ? String(existingLoan.totalRepayable) : '36000',
+    existingLoan
+      ? String(existingLoan.totalRepayable)
+      : suggestedDaily
+        ? String(Math.round(suggestedDaily * 60))
+        : '36000',
   );
   const [rateStr, setRateStr] = useState(() => {
     if (!existingLoan || existingLoan.principal <= 0) return '20';
@@ -64,9 +91,13 @@ export function LoanFormModal({
     );
   });
 
-  const [disbursedDate, setDisbursedDate] = useState(existingLoan?.disbursedDate ?? today);
+  const [disbursedDate, setDisbursedDate] = useState(
+    existingLoan?.disbursedDate ?? prefill?.startDate ?? today,
+  );
   // Default first installment date to today so last-3-days checking starts immediately
-  const [startDate, setStartDate] = useState(existingLoan?.startDate ?? today);
+  const [startDate, setStartDate] = useState(
+    existingLoan?.startDate ?? prefill?.startDate ?? today,
+  );
   const [allowedMissedStr, setAllowedMissedStr] = useState(
     String(existingLoan?.allowedMissedPerMonth ?? defaultAllowedMissedPerMonth),
   );
@@ -74,7 +105,9 @@ export function LoanFormModal({
     String(existingLoan?.graceBonusDays ?? 0),
   );
 
-  const [keywords, setKeywords] = useState<string[]>(existingLoan?.matchKeywords ?? []);
+  const [keywords, setKeywords] = useState<string[]>(
+    existingLoan?.matchKeywords ?? prefill?.matchKeywords ?? [],
+  );
   const [keywordInput, setKeywordInput] = useState('');
 
   // First installment SMS auto-learn state

@@ -59,7 +59,7 @@ export function SettingsModal({
     setBusy(true);
     try {
       await onSignInEmail(email.trim(), password, isSignup);
-      setStatusMsg('Signed in! Syncing with Firestore.');
+      setStatusMsg('Signed in!');
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : 'Authentication failed.');
     } finally {
@@ -78,10 +78,10 @@ export function SettingsModal({
           onImportBackup(parsed.loans as Loan[], parsed.preferences as UserPreferences | undefined);
           setStatusMsg(`Imported ${parsed.loans.length} loans.`);
         } else {
-          setAuthError('Invalid Pebble backup JSON file.');
+          setAuthError("That file doesn't look like a Pebble backup.");
         }
       } catch {
-        setAuthError('Could not read JSON backup file.');
+        setAuthError('Could not read the selected backup file.');
       }
     };
     reader.readAsText(file);
@@ -105,7 +105,7 @@ export function SettingsModal({
             <h2 id="settings-modal-title" className="text-base font-bold text-ink">
               Settings &amp; Backup
             </h2>
-            <p className="text-[11px] text-ink-muted">Firebase Spark (free tier)</p>
+            <p className="text-[11px] text-ink-muted">Account, preferences &amp; exports</p>
           </div>
           <button
             type="button"
@@ -118,7 +118,7 @@ export function SettingsModal({
         </div>
 
         <div className="flex-1 space-y-4 overflow-y-auto p-5 soft-scroll">
-          {/* Account / Sync */}
+          {/* Account */}
           <section className="rounded-xl border border-border-subtle bg-canvas/60 p-3.5 space-y-2.5">
             <div className="flex items-center justify-between">
               <div className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-ink">
@@ -127,15 +127,13 @@ export function SettingsModal({
                 ) : (
                   <Database className="h-3.5 w-3.5 text-ink-secondary" />
                 )}
-                {isCloudMode ? 'Cloud Sync Active' : 'Local Storage'}
+                Account
               </div>
-              <span
-                className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                  isCloudMode ? 'bg-jade-soft text-jade' : 'bg-surface-muted text-ink-secondary'
-                }`}
-              >
-                {isNative ? 'Android' : isCloudMode ? 'Synced' : 'Local'}
-              </span>
+              {isCloudMode && (
+                <span className="rounded-full bg-jade-soft px-2 py-0.5 text-[10px] font-semibold text-jade">
+                  Signed in
+                </span>
+              )}
             </div>
 
             {userEmail ? (
@@ -193,7 +191,7 @@ export function SettingsModal({
                 onClick={() => void onMigrateLocalToCloud()}
                 className="w-full rounded-lg border border-jade/30 bg-jade-soft px-3 py-1.5 text-xs font-semibold text-jade hover:bg-jade hover:text-white"
               >
-                Upload {localLoanCount} Local Loans to Cloud
+                Move {localLoanCount} saved loans to your account
               </button>
             )}
           </section>
@@ -246,14 +244,14 @@ export function SettingsModal({
                 onClick={() => exportLoansAsCSV(loans, preferences.currencySymbol)}
                 className="inline-flex items-center gap-1.5 rounded-xl border border-border-strong bg-surface px-3 py-1.5 text-xs font-semibold text-ink hover:bg-surface-muted"
               >
-                <Download className="h-3.5 w-3.5 text-jade" /> CSV
+                <Download className="h-3.5 w-3.5 text-jade" /> Export CSV
               </button>
               <button
                 type="button"
                 onClick={() => exportLoansAsJSON(loans, preferences)}
                 className="inline-flex items-center gap-1.5 rounded-xl border border-border-strong bg-surface px-3 py-1.5 text-xs font-semibold text-ink hover:bg-surface-muted"
               >
-                <Download className="h-3.5 w-3.5 text-indigo-accent" /> Backup JSON
+                <Download className="h-3.5 w-3.5 text-indigo-accent" /> Backup
               </button>
               <button
                 type="button"

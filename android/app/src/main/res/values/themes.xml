@@ -3,7 +3,6 @@
         <item name="colorPrimary">@color/jade</item>
         <item name="colorOnPrimary">@color/surface</item>
         <item name="android:windowBackground">@color/canvas</item>
-        <item name="android:statusBarColor">@color/canvas</item>
         <item name="android:windowLightStatusBar">true</item>
     </style>
 </resources>

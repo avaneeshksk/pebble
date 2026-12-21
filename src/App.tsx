@@ -37,7 +37,7 @@ import {
   NativeUpdateInfo,
   NativeUpdateStatus,
   UPDATE_APK_FALLBACK_URL,
-  UPDATE_MANIFEST_URL,
+  UPDATE_API_URL,
   getNativeAppVersion,
   getNativeUser,
   isAndroidNativeApp,
@@ -325,21 +325,31 @@ export function App() {
         setUpdateStatus({ state: 'checking', progress: 0, message: 'Checking GitHub Releases...' });
       }
       try {
-        const res = await fetch(`${UPDATE_MANIFEST_URL}?t=${Date.now()}`, {
+        const res = await fetch(UPDATE_API_URL, {
           cache: 'no-store',
+          headers: { Accept: 'application/vnd.github+json' },
         });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const data = (await res.json()) as Partial<NativeUpdateInfo>;
-        if (typeof data.versionCode !== 'number' || !data.versionName || !data.apkUrl) {
-          throw new Error('Invalid update manifest.');
+        const rel = (await res.json()) as {
+          tag_name?: string;
+          body?: string;
+          published_at?: string;
+          assets?: Array<{ name?: string; browser_download_url?: string }>;
+        };
+        const versionName = (rel.tag_name || '').replace(/^v/i, '').trim();
+        const codeMatch = versionName.match(/(\d+)$/);
+        const versionCode = codeMatch ? Number.parseInt(codeMatch[1], 10) : 0;
+        const apkAsset = rel.assets?.find((a) => a.name === 'pebble.apk');
+        const apkUrl = apkAsset?.browser_download_url || UPDATE_APK_FALLBACK_URL;
+        if (!versionCode || !versionName) {
+          throw new Error('Could not parse latest release version.');
         }
         const info: NativeUpdateInfo = {
-          versionCode: data.versionCode,
-          versionName: data.versionName,
-          apkUrl: data.apkUrl,
-          sha256: data.sha256,
-          releaseNotes: data.releaseNotes,
-          publishedAt: data.publishedAt,
+          versionCode,
+          versionName,
+          apkUrl,
+          releaseNotes: rel.body?.trim() || undefined,
+          publishedAt: rel.published_at,
         };
         const currentCode = appVersion?.versionCode ?? 0;
         if (info.versionCode > currentCode) {

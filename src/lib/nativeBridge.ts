@@ -26,8 +26,8 @@ export interface NativeAutoSyncState {
   activityLog: string[];
 }
 
-export const UPDATE_MANIFEST_URL =
-  'https://github.com/avaneeshksk/pebble/releases/latest/download/latest.json';
+export const UPDATE_API_URL =
+  'https://api.github.com/repos/avaneeshksk/pebble/releases/latest';
 
 export const UPDATE_APK_FALLBACK_URL =
   'https://github.com/avaneeshksk/pebble/releases/latest/download/pebble.apk';

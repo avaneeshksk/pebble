@@ -29,6 +29,10 @@ export interface NativeAutoSyncState {
 export interface PebbleNativeInterface {
   getUserJson: () => string;
   getAutoSyncStateJson: () => string;
+  onWebReady?: () => void;
+  getCachedLoansJson?: () => string;
+  getCachedPrefsJson?: () => string;
+  refreshLoans?: () => void;
   requestSmsPermissions: () => void;
   scanLast3DaysAsync: () => void;
   upsertLoan: (loanJson: string) => void;
@@ -44,12 +48,17 @@ declare global {
   interface Window {
     PebbleNative?: PebbleNativeInterface;
     __pebbleOnLoans?: (loansJson: string) => void;
+    __pebbleOnLoansError?: (message: string) => void;
     __pebbleOnPrefs?: (prefsJson: string) => void;
     __pebbleOnSyncState?: (stateJson: string) => void;
     __pebbleOnScanResult?: (itemsJson: string) => void;
     __pebbleOnScanError?: (message: string) => void;
     __pebbleOpenSmsModal?: () => void;
     __pebbleOnToast?: (message: string, tone?: 'success' | 'info' | 'error') => void;
+    __pebblePendingLoans?: string | null;
+    __pebblePendingPrefs?: string | null;
+    __pebblePendingLoansError?: string | null;
+    __pebblePendingOpenSms?: boolean;
   }
 }
 

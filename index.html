@@ -20,6 +20,37 @@
   </head>
   <body>
     <div id="root"></div>
+    <script>
+      // Buffer native Android pushes that arrive before React registers its effect handlers.
+      (function () {
+        if (!window.PebbleNative) return;
+        window.__pebblePendingLoans = null;
+        window.__pebblePendingPrefs = null;
+        window.__pebblePendingLoansError = null;
+        window.__pebblePendingOpenSms = false;
+        if (!window.__pebbleOnLoans) {
+          window.__pebbleOnLoans = function (json) {
+            window.__pebblePendingLoans = json;
+            window.__pebblePendingLoansError = null;
+          };
+        }
+        if (!window.__pebbleOnPrefs) {
+          window.__pebbleOnPrefs = function (json) {
+            window.__pebblePendingPrefs = json;
+          };
+        }
+        if (!window.__pebbleOnLoansError) {
+          window.__pebbleOnLoansError = function (msg) {
+            window.__pebblePendingLoansError = msg;
+          };
+        }
+        if (!window.__pebbleOpenSmsModal) {
+          window.__pebbleOpenSmsModal = function () {
+            window.__pebblePendingOpenSms = true;
+          };
+        }
+      })();
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

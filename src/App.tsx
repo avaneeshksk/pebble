@@ -91,28 +91,38 @@ export function App() {
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState('');
 
-  const [loans, setLoans] = useState<Loan[]>(() => {
-    if (isNative) {
-      const nu = getNativeUser();
-      if (nu) {
-        try {
-          const cached = localStorage.getItem(`pebble_cache_${nu.uid}`);
-          if (cached) return JSON.parse(cached) as Loan[];
-        } catch {
-          // ignore
-        }
+  const initialNativeLoans = useMemo<{ loans: Loan[]; loaded: boolean }>(() => {
+    if (!isNative) return { loans: [], loaded: !isFirebaseConfigured };
+    const nu = getNativeUser();
+    if (!nu) return { loans: [], loaded: false };
+    const sources: Array<string | null | undefined> = [window.__pebblePendingLoans];
+    try {
+      sources.push(window.PebbleNative?.getCachedLoansJson?.());
+    } catch {
+      // ignore on older APKs
+    }
+    try {
+      sources.push(localStorage.getItem(`pebble_cache_${nu.uid}`));
+    } catch {
+      // ignore storage errors
+    }
+    for (const raw of sources) {
+      if (!raw) continue;
+      try {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return { loans: parsed as Loan[], loaded: true };
+      } catch {
+        // ignore corrupt entry and try next source
       }
-      return [];
     }
-    return isFirebaseConfigured ? [] : loadLocalLoans();
-  });
-  const [loansLoaded, setLoansLoaded] = useState<boolean>(() => {
-    if (isNative) {
-      const nu = getNativeUser();
-      return Boolean(nu && localStorage.getItem(`pebble_cache_${nu.uid}`));
-    }
-    return !isFirebaseConfigured;
-  });
+    return { loans: [], loaded: false };
+  }, [isNative]);
+
+  const [loans, setLoans] = useState<Loan[]>(() =>
+    isNative ? initialNativeLoans.loans : isFirebaseConfigured ? [] : loadLocalLoans(),
+  );
+  const [loansLoaded, setLoansLoaded] = useState<boolean>(() => initialNativeLoans.loaded);
+  const [loadTimedOut, setLoadTimedOut] = useState(false);
   const [expandedId, setExpandedId] = useState<string | null>(null);
 
   const [searchQuery, setSearchQuery] = useState('');
@@ -173,12 +183,14 @@ export function App() {
     setNativeUser(getNativeUser());
     setAuthReady(true);
 
-    window.__pebbleOnLoans = (loansJson: string) => {
+    const applyLoansJson = (loansJson: string) => {
       try {
-        const parsed = JSON.parse(loansJson) as Loan[];
-        setLoans(parsed);
+        const parsed = JSON.parse(loansJson);
+        if (!Array.isArray(parsed)) throw new Error('Invalid loans payload');
+        setLoans(parsed as Loan[]);
         setLoansLoaded(true);
         setSyncError('');
+        setLoadTimedOut(false);
         const nu = getNativeUser();
         if (nu) {
           try {
@@ -188,11 +200,13 @@ export function App() {
           }
         }
       } catch {
-        // ignore malformed push
+        setSyncError('Received invalid loan data. Tap Retry to reload.');
+        setLoansLoaded(true);
+        setLoadTimedOut(false);
       }
     };
 
-    window.__pebbleOnPrefs = (prefsJson: string) => {
+    const applyPrefsJson = (prefsJson: string) => {
       try {
         const parsed = JSON.parse(prefsJson) as UserPreferences;
         setPreferences(parsed);
@@ -200,6 +214,16 @@ export function App() {
         // ignore
       }
     };
+
+    window.__pebbleOnLoans = applyLoansJson;
+
+    window.__pebbleOnLoansError = (message: string) => {
+      setSyncError(message || 'Unable to load loans right now.');
+      setLoansLoaded(true);
+      setLoadTimedOut(false);
+    };
+
+    window.__pebbleOnPrefs = applyPrefsJson;
 
     window.__pebbleOpenSmsModal = () => {
       setSmsModalState({ open: true, initialText: '', forcedLoanId: null });
@@ -209,8 +233,56 @@ export function App() {
       notify(message, tone);
     };
 
+    // Flush any pushes that arrived before React mounted its effect handlers.
+    const pendingLoans = window.__pebblePendingLoans;
+    window.__pebblePendingLoans = null;
+    if (pendingLoans) {
+      applyLoansJson(pendingLoans);
+    } else {
+      try {
+        const nativeCached = window.PebbleNative?.getCachedLoansJson?.();
+        if (nativeCached) applyLoansJson(nativeCached);
+      } catch {
+        // ignore on older APKs
+      }
+    }
+
+    const pendingPrefs = window.__pebblePendingPrefs;
+    window.__pebblePendingPrefs = null;
+    if (pendingPrefs) {
+      applyPrefsJson(pendingPrefs);
+    } else {
+      try {
+        const nativePrefs = window.PebbleNative?.getCachedPrefsJson?.();
+        if (nativePrefs) applyPrefsJson(nativePrefs);
+      } catch {
+        // ignore on older APKs
+      }
+    }
+
+    const pendingError = window.__pebblePendingLoansError;
+    window.__pebblePendingLoansError = null;
+    if (pendingError && !pendingLoans) {
+      setSyncError(pendingError);
+      setLoansLoaded(true);
+      setLoadTimedOut(false);
+    }
+
+    if (window.__pebblePendingOpenSms) {
+      window.__pebblePendingOpenSms = false;
+      setSmsModalState({ open: true, initialText: '', forcedLoanId: null });
+    }
+
+    // Tell native Android that handlers are registered so it can re-push the latest snapshot.
+    try {
+      window.PebbleNative?.onWebReady?.();
+    } catch {
+      // ignore on older APKs
+    }
+
     return () => {
       delete window.__pebbleOnLoans;
+      delete window.__pebbleOnLoansError;
       delete window.__pebbleOnPrefs;
       delete window.__pebbleOpenSmsModal;
       delete window.__pebbleOnToast;
@@ -277,6 +349,35 @@ export function App() {
 
   const isCloudMode = Boolean(isNative ? nativeUser : user && isFirebaseConfigured);
   const currentUserEmail = isNative ? nativeUser?.email ?? null : user?.email ?? null;
+
+  useEffect(() => {
+    if (!isCloudMode || loansLoaded || loans.length > 0) {
+      setLoadTimedOut(false);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setLoadTimedOut(true);
+      if (isNative) {
+        try {
+          window.PebbleNative?.refreshLoans?.();
+        } catch {
+          // ignore on older APKs
+        }
+      }
+    }, 6000);
+    return () => window.clearTimeout(timer);
+  }, [isCloudMode, isNative, loansLoaded, loans.length]);
+
+  const handleRetryLoans = useCallback(() => {
+    setSyncError('');
+    setLoadTimedOut(false);
+    if (isNative && window.PebbleNative?.refreshLoans) {
+      setLoansLoaded(false);
+      window.PebbleNative.refreshLoans();
+    } else {
+      window.location.reload();
+    }
+  }, [isNative]);
 
   const persistLoan = useCallback(
     async (nextLoan: Loan) => {
@@ -1021,9 +1122,37 @@ export function App() {
                 <div className="h-7 w-16 animate-pulse rounded-lg bg-surface-muted" />
               </div>
             ))}
-            <p className="pt-1 text-center text-[11px] font-medium text-ink-muted">
-              Loading your loans...
-            </p>
+            <div className="pt-1 text-center">
+              <p className="text-[11px] font-medium text-ink-muted">
+                {loadTimedOut ? 'Taking longer than usual to load your loans.' : 'Loading your loans...'}
+              </p>
+              {loadTimedOut && (
+                <button
+                  type="button"
+                  onClick={handleRetryLoans}
+                  className="mt-2 inline-flex items-center gap-1 rounded-lg border border-border-strong bg-surface px-3 py-1.5 text-[11px] font-semibold text-ink hover:bg-surface-muted"
+                >
+                  Retry
+                </button>
+              )}
+            </div>
+          </div>
+        ) : isCloudMode && syncError && loans.length === 0 ? (
+          <div className="rounded-2xl border border-rose-200 bg-surface px-5 py-10 text-center">
+            <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-2xl bg-rose-soft text-rose-accent">
+              <AlertTriangle className="h-5 w-5" />
+            </div>
+            <h2 className="mt-3 text-sm font-bold text-ink">Couldn't load your loans</h2>
+            <p className="mx-auto mt-1 max-w-sm text-xs text-ink-muted">{syncError}</p>
+            <div className="mt-4">
+              <button
+                type="button"
+                onClick={handleRetryLoans}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-jade px-4 py-2 text-xs font-semibold text-white hover:bg-jade-hover"
+              >
+                Retry
+              </button>
+            </div>
           </div>
         ) : visibleLoans.length === 0 ? (
           <div className="rounded-2xl border border-dashed border-border-strong bg-surface/80 px-5 py-12 text-center">

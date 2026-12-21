@@ -60,11 +60,12 @@ class MainActivity : AppCompatActivity() {
 
     private var loansListener: ListenerRegistration? = null
     private var prefsListener: ListenerRegistration? = null
-    private var cachedLoansJson: String = "[]"
-    private var hasLoadedLoans = false
-    private var cachedPrefsJson: String = ""
-    private var pageReady = false
-    private var pendingOpenSmsModal = false
+    @Volatile private var cachedLoansJson: String = "[]"
+    @Volatile private var hasLoadedLoans = false
+    @Volatile private var lastLoansError: String? = null
+    @Volatile private var cachedPrefsJson: String = ""
+    @Volatile private var pageReady = false
+    @Volatile private var pendingOpenSmsModal = false
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
@@ -143,15 +144,7 @@ class MainActivity : AppCompatActivity() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
                 pageReady = true
-                if (hasLoadedLoans) {
-                    pushLoansToWeb(cachedLoansJson)
-                }
-                if (cachedPrefsJson.isNotBlank()) pushPrefsToWeb(cachedPrefsJson)
-                pushSyncStateToWeb()
-                if (pendingOpenSmsModal) {
-                    pendingOpenSmsModal = false
-                    webView.evaluateJavascript("window.__pebbleOpenSmsModal && window.__pebbleOpenSmsModal();", null)
-                }
+                replayStateToWeb()
             }
         }
     }
@@ -227,6 +220,7 @@ class MainActivity : AppCompatActivity() {
             stopFirestoreListeners()
             pageReady = false
             hasLoadedLoans = false
+            lastLoansError = null
             cachedLoansJson = "[]"
             cachedPrefsJson = ""
             loginContainer.visibility = View.VISIBLE
@@ -239,6 +233,23 @@ class MainActivity : AppCompatActivity() {
             webView.loadUrl(BuildConfig.WEB_APP_URL)
             if (!hasSmsPermissions()) {
                 requestRuntimePermissions()
+            }
+        }
+    }
+
+    private fun replayStateToWeb() {
+        val err = lastLoansError
+        if (hasLoadedLoans) {
+            pushLoansToWeb(cachedLoansJson)
+        } else if (!err.isNullOrBlank()) {
+            pushLoansErrorToWeb(err)
+        }
+        if (cachedPrefsJson.isNotBlank()) pushPrefsToWeb(cachedPrefsJson)
+        pushSyncStateToWeb()
+        if (pendingOpenSmsModal) {
+            pendingOpenSmsModal = false
+            runOnUiThread {
+                webView.evaluateJavascript("window.__pebbleOpenSmsModal && window.__pebbleOpenSmsModal();", null)
             }
         }
     }
@@ -257,23 +268,42 @@ class MainActivity : AppCompatActivity() {
         else -> value.toString()
     }
 
+    private fun snapshotToLoansJson(snapshot: com.google.firebase.firestore.QuerySnapshot): String {
+        val arr = JSONArray()
+        for (doc in snapshot.documents) {
+            val data = doc.data ?: continue
+            val obj = toJsonValue(data) as JSONObject
+            if (!obj.has("id") || obj.optString("id").isBlank()) {
+                obj.put("id", doc.id)
+            }
+            arr.put(obj)
+        }
+        return arr.toString()
+    }
+
     private fun startFirestoreListeners(uid: String) {
         stopFirestoreListeners()
+        hasLoadedLoans = false
+        lastLoansError = null
 
         loansListener = db.collection("users").document(uid).collection("loans")
             .addSnapshotListener { snapshot, error ->
-                if (error != null || snapshot == null) return@addSnapshotListener
-                val arr = JSONArray()
-                for (doc in snapshot.documents) {
-                    val data = doc.data ?: continue
-                    val obj = toJsonValue(data) as JSONObject
-                    if (!obj.has("id") || obj.optString("id").isBlank()) {
-                        obj.put("id", doc.id)
+                if (error != null) {
+                    val msg = error.message ?: "Unable to load loans."
+                    lastLoansError = msg
+                    if (pageReady && !hasLoadedLoans) {
+                        pushLoansErrorToWeb(msg)
                     }
-                    arr.put(obj)
+                    return@addSnapshotListener
                 }
-                cachedLoansJson = arr.toString()
+                if (snapshot == null) return@addSnapshotListener
+                // Avoid flashing "Add your first loan" on a cold empty local cache before the server replies.
+                if (snapshot.isEmpty && snapshot.metadata.isFromCache && !hasLoadedLoans) {
+                    return@addSnapshotListener
+                }
+                cachedLoansJson = snapshotToLoansJson(snapshot)
                 hasLoadedLoans = true
+                lastLoansError = null
                 if (pageReady) pushLoansToWeb(cachedLoansJson)
             }
 
@@ -298,6 +328,13 @@ class MainActivity : AppCompatActivity() {
         val escaped = JSONObject.quote(json)
         runOnUiThread {
             webView.evaluateJavascript("window.__pebbleOnLoans && window.__pebbleOnLoans($escaped);", null)
+        }
+    }
+
+    private fun pushLoansErrorToWeb(message: String) {
+        val escaped = JSONObject.quote(message)
+        runOnUiThread {
+            webView.evaluateJavascript("window.__pebbleOnLoansError && window.__pebbleOnLoansError($escaped);", null)
         }
     }
 
@@ -427,6 +464,43 @@ class MainActivity : AppCompatActivity() {
 
         @JavascriptInterface
         fun getAutoSyncStateJson(): String = buildAutoSyncStateJson()
+
+        @JavascriptInterface
+        fun getCachedLoansJson(): String = if (hasLoadedLoans) cachedLoansJson else ""
+
+        @JavascriptInterface
+        fun getCachedPrefsJson(): String = cachedPrefsJson
+
+        @JavascriptInterface
+        fun onWebReady() {
+            runOnUiThread {
+                pageReady = true
+                replayStateToWeb()
+            }
+        }
+
+        @JavascriptInterface
+        fun refreshLoans() {
+            val uid = auth.currentUser?.uid ?: return
+            lifecycleScope.launch(Dispatchers.IO) {
+                try {
+                    val snapshot = db.collection("users").document(uid)
+                        .collection("loans").get().await()
+                    cachedLoansJson = snapshotToLoansJson(snapshot)
+                    hasLoadedLoans = true
+                    lastLoansError = null
+                    pushLoansToWeb(cachedLoansJson)
+                } catch (e: Exception) {
+                    val msg = e.message ?: "Unable to load loans."
+                    lastLoansError = msg
+                    if (!hasLoadedLoans) {
+                        pushLoansErrorToWeb(msg)
+                    } else {
+                        pushToastToWeb("Could not refresh loans: $msg")
+                    }
+                }
+            }
+        }
 
         @JavascriptInterface
         fun requestSmsPermissions() {

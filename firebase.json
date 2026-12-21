@@ -23,16 +23,7 @@
   },
   "auth": {
     "providers": {
-      "emailPassword": true,
-      "googleSignIn": {
-        "oAuthBrandDisplayName": "Pebble Loans",
-        "supportEmail": "avaneeshksk@gmail.com",
-        "authorizedRedirectUris": [
-          "https://pebble-loans-ak-9421.firebaseapp.com/__/auth/handler",
-          "https://pebble-loans-ak-9421.web.app/__/auth/handler",
-          "http://localhost:5173"
-        ]
-      }
+      "emailPassword": true
     }
   }
 }

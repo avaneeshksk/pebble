@@ -1,5 +1,5 @@
 import { FirebaseApp, getApps, initializeApp } from 'firebase/app';
-import { Auth, GoogleAuthProvider, getAuth } from 'firebase/auth';
+import { Auth, getAuth } from 'firebase/auth';
 import {
   Firestore,
   initializeFirestore,
@@ -27,7 +27,6 @@ export const isFirebaseConfigured = Boolean(
 let app: FirebaseApp | null = null;
 let auth: Auth | null = null;
 let db: Firestore | null = null;
-let googleProvider: GoogleAuthProvider | null = null;
 
 if (isFirebaseConfigured) {
   const existing = getApps();
@@ -37,7 +36,6 @@ if (isFirebaseConfigured) {
   } else {
     app = initializeApp(firebaseConfig);
     try {
-      // Offline persistent cache dramatically lowers Spark free-tier Firestore reads
       db = initializeFirestore(app, {
         localCache: persistentLocalCache({
           tabManager: persistentMultipleTabManager(),
@@ -48,7 +46,6 @@ if (isFirebaseConfigured) {
     }
   }
   auth = getAuth(app);
-  googleProvider = new GoogleAuthProvider();
 }
 
-export { app, auth, db, googleProvider };
+export { app, auth, db };

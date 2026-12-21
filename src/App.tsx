@@ -4,13 +4,11 @@ import {
   createUserWithEmailAndPassword,
   onAuthStateChanged,
   signInWithEmailAndPassword,
-  signInWithPopup,
   signOut,
 } from 'firebase/auth';
 import {
   Cloud,
   Database,
-  LogIn,
   MessageSquareText,
   Plus,
   Search,
@@ -26,7 +24,7 @@ import {
   UserPreferences,
 } from './types';
 import { getTodayISO } from './lib/date';
-import { auth, googleProvider, isFirebaseConfigured } from './lib/firebase';
+import { auth, isFirebaseConfigured } from './lib/firebase';
 import {
   computeLoanMetrics,
   computePortfolioSummary,
@@ -34,6 +32,14 @@ import {
   generateId,
   sanitizeLoanForFirestore,
 } from './lib/loanMath';
+import {
+  getNativeUser,
+  isAndroidNativeApp,
+  nativeBatchUpsertLoans,
+  nativeDeleteLoan,
+  nativeSavePreferences,
+  nativeUpsertLoan,
+} from './lib/nativeBridge';
 import { mergeKeywords } from './lib/smsParser';
 import {
   batchUpsertCloudLoans,
@@ -64,12 +70,16 @@ interface ToastState {
 }
 
 export function App() {
+  const isNative = useMemo(() => isAndroidNativeApp(), []);
   const [todayISO] = useState(() => getTodayISO());
   const [user, setUser] = useState<User | null>(null);
-  const [authReady, setAuthReady] = useState(!isFirebaseConfigured);
+  const [nativeUser, setNativeUser] = useState<{ uid: string; email: string } | null>(() =>
+    getNativeUser(),
+  );
+  const [authReady, setAuthReady] = useState(() => isNative || !isFirebaseConfigured);
   const [syncError, setSyncError] = useState('');
 
-  // Auth gate form state (used when Firebase is configured and user is signed out)
+  // Email/Password auth gate (web only — Android handles single native login!)
   const [authEmail, setAuthEmail] = useState('');
   const [authPassword, setAuthPassword] = useState('');
   const [authIsSignup, setAuthIsSignup] = useState(false);
@@ -77,13 +87,11 @@ export function App() {
   const [authError, setAuthError] = useState('');
 
   const [loans, setLoans] = useState<Loan[]>(() =>
-    isFirebaseConfigured ? [] : loadLocalLoans(),
+    isNative || isFirebaseConfigured ? [] : loadLocalLoans(),
   );
-  const [preferences, setPreferences] = useState<UserPreferences>(() =>
-    loadLocalPreferences(),
-  );
+  const [preferences, setPreferences] = useState<UserPreferences>(() => loadLocalPreferences());
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => {
-    if (isFirebaseConfigured) return new Set();
+    if (isNative || isFirebaseConfigured) return new Set();
     const initial = loadLocalLoans();
     return initial.length > 0 ? new Set([initial[0].id]) : new Set();
   });
@@ -115,7 +123,7 @@ export function App() {
     setToast({ id, message, tone });
     setTimeout(() => {
       setToast((prev) => (prev?.id === id ? null : prev));
-    }, 3400);
+    }, 3200);
   }, []);
 
   // Capture Android Share Target / MacroDroid URL query (?sms=... or ?text=...)
@@ -128,9 +136,54 @@ export function App() {
     }
   }, []);
 
-  // Observe Firebase Auth state when configured
+  // Wire Android native bridge callbacks (single login + real-time Firestore push from Kotlin!)
   useEffect(() => {
-    if (!isFirebaseConfigured || !auth) return;
+    if (!isNative) return;
+    setNativeUser(getNativeUser());
+    setAuthReady(true);
+
+    window.__pebbleOnLoans = (loansJson: string) => {
+      try {
+        const parsed = JSON.parse(loansJson) as Loan[];
+        setLoans(parsed);
+        setSyncError('');
+        setExpandedIds((prev) => {
+          if (prev.size > 0 || parsed.length === 0) return prev;
+          return new Set([parsed[0].id]);
+        });
+      } catch {
+        // ignore malformed push
+      }
+    };
+
+    window.__pebbleOnPrefs = (prefsJson: string) => {
+      try {
+        const parsed = JSON.parse(prefsJson) as UserPreferences;
+        setPreferences(parsed);
+      } catch {
+        // ignore
+      }
+    };
+
+    window.__pebbleOpenSmsModal = () => {
+      setSmsModalState({ open: true, initialText: '', forcedLoanId: null });
+    };
+
+    window.__pebbleOnToast = (message: string, tone = 'success') => {
+      notify(message, tone);
+    };
+
+    return () => {
+      delete window.__pebbleOnLoans;
+      delete window.__pebbleOnPrefs;
+      delete window.__pebbleOpenSmsModal;
+      delete window.__pebbleOnToast;
+    };
+  }, [isNative, notify]);
+
+  // Observe Firebase Web Auth state (only in regular browsers, NOT inside Android WebView!)
+  useEffect(() => {
+    if (isNative || !isFirebaseConfigured || !auth) return;
     const unsub = onAuthStateChanged(auth, (nextUser) => {
       setUser(nextUser);
       setAuthReady(true);
@@ -141,11 +194,11 @@ export function App() {
       }
     });
     return unsub;
-  }, []);
+  }, [isNative]);
 
-  // Subscribe to Firestore when signed in
+  // Subscribe to Web Firestore when signed in via browser
   useEffect(() => {
-    if (!user) return;
+    if (isNative || !user) return;
     const unsubLoans = subscribeUserLoans(
       user.uid,
       (cloudLoans) => {
@@ -168,18 +221,26 @@ export function App() {
       unsubLoans();
       unsubPrefs();
     };
-  }, [user, notify]);
+  }, [isNative, user, notify]);
 
-  const isCloudMode = Boolean(user && isFirebaseConfigured);
+  const isCloudMode = Boolean(isNative ? nativeUser : user && isFirebaseConfigured);
+  const currentUserEmail = isNative ? nativeUser?.email ?? null : user?.email ?? null;
 
   const persistLoan = useCallback(
     async (nextLoan: Loan) => {
       const clean = sanitizeLoanForFirestore(nextLoan);
-      if (isCloudMode && user) {
-        setLoans((prev) => {
-          const exists = prev.some((l) => l.id === clean.id);
-          return exists ? prev.map((l) => (l.id === clean.id ? clean : l)) : [clean, ...prev];
-        });
+      setLoans((prev) => {
+        const exists = prev.some((l) => l.id === clean.id);
+        const updated = exists
+          ? prev.map((l) => (l.id === clean.id ? clean : l))
+          : [clean, ...prev];
+        if (!isCloudMode) saveLocalLoans(updated);
+        return updated;
+      });
+
+      if (isNative) {
+        nativeUpsertLoan(clean);
+      } else if (user && isFirebaseConfigured) {
         try {
           await upsertCloudLoan(user.uid, clean);
         } catch (err) {
@@ -188,24 +249,22 @@ export function App() {
             'error',
           );
         }
-      } else {
-        setLoans((prev) => {
-          const exists = prev.some((l) => l.id === clean.id);
-          const updated = exists
-            ? prev.map((l) => (l.id === clean.id ? clean : l))
-            : [clean, ...prev];
-          saveLocalLoans(updated);
-          return updated;
-        });
       }
     },
-    [isCloudMode, user, notify],
+    [isNative, isCloudMode, user, notify],
   );
 
   const removeLoan = useCallback(
     async (loanId: string) => {
-      if (isCloudMode && user) {
-        setLoans((prev) => prev.filter((l) => l.id !== loanId));
+      setLoans((prev) => {
+        const updated = prev.filter((l) => l.id !== loanId);
+        if (!isCloudMode) saveLocalLoans(updated);
+        return updated;
+      });
+
+      if (isNative) {
+        nativeDeleteLoan(loanId);
+      } else if (user && isFirebaseConfigured) {
         try {
           await deleteCloudLoan(user.uid, loanId);
         } catch (err) {
@@ -214,15 +273,9 @@ export function App() {
             'error',
           );
         }
-      } else {
-        setLoans((prev) => {
-          const updated = prev.filter((l) => l.id !== loanId);
-          saveLocalLoans(updated);
-          return updated;
-        });
       }
     },
-    [isCloudMode, user, notify],
+    [isNative, isCloudMode, user, notify],
   );
 
   const loansWithMetrics: LoanWithMetrics[] = useMemo(
@@ -331,9 +384,9 @@ export function App() {
     if (isNew) {
       setExpandedIds((prev) => new Set([savedLoan.id, ...prev]));
       setFilterTab('active');
-      notify(`Added loan for ${savedLoan.borrowerName}.`);
+      notify(`Added ${savedLoan.borrowerName}.`);
     } else {
-      notify(`Updated ${savedLoan.borrowerName}'s loan.`);
+      notify(`Updated ${savedLoan.borrowerName}.`);
     }
   }
 
@@ -384,7 +437,7 @@ export function App() {
     void persistLoan(updatedLoan);
     notify(
       entry.status === 'excused'
-        ? `Marked ${entry.date} as excused for ${loan.borrowerName}.`
+        ? `Excused ${entry.date} for ${loan.borrowerName}.`
         : `Recorded ${formatCurrency(entry.amount, preferences.currencySymbol)} for ${loan.borrowerName}.`,
     );
   }
@@ -410,7 +463,7 @@ export function App() {
       graceBonusDays: nextBonus,
       updatedAt: new Date().toISOString(),
     });
-    notify(`Granted +${delta} flexible grace day for ${loan.borrowerName}.`);
+    notify(`+${delta} grace day for ${loan.borrowerName}.`);
   }
 
   function handleToggleLoanStatus(loan: Loan, nextStatus: Loan['status']) {
@@ -421,7 +474,7 @@ export function App() {
     });
     notify(
       nextStatus === 'completed'
-        ? `Marked ${loan.borrowerName} as completed.`
+        ? `Closed ${loan.borrowerName}.`
         : nextStatus === 'archived'
           ? `Archived ${loan.borrowerName}.`
           : `Reopened ${loan.borrowerName}.`,
@@ -488,27 +541,24 @@ export function App() {
       updatedLoans.push(next);
     }
 
-    if (isCloudMode && user) {
-      setLoans((prev) => {
-        const map = new Map(prev.map((l) => [l.id, l]));
-        for (const u of updatedLoans) map.set(u.id, u);
-        return Array.from(map.values());
-      });
+    setLoans((prev) => {
+      const map = new Map(prev.map((l) => [l.id, l]));
+      for (const u of updatedLoans) map.set(u.id, u);
+      const merged = Array.from(map.values());
+      if (!isCloudMode) saveLocalLoans(merged);
+      return merged;
+    });
+
+    if (isNative) {
+      nativeBatchUpsertLoans(updatedLoans);
+    } else if (user && isFirebaseConfigured) {
       void batchUpsertCloudLoans(user.uid, updatedLoans);
-    } else {
-      setLoans((prev) => {
-        const map = new Map(prev.map((l) => [l.id, l]));
-        for (const u of updatedLoans) map.set(u.id, u);
-        const merged = Array.from(map.values());
-        saveLocalLoans(merged);
-        return merged;
-      });
     }
 
     setExpandedIds((prev) => new Set([...groupedPayments.keys(), ...prev]));
     const learnedSuffix =
       totalNewKeysLearned > 0
-        ? ` · Learned ${totalNewKeysLearned} new SMS ${totalNewKeysLearned === 1 ? 'key' : 'keys'}`
+        ? ` · Learned ${totalNewKeysLearned} ${totalNewKeysLearned === 1 ? 'key' : 'keys'}`
         : '';
     notify(
       `Recorded ${updates.length} SMS ${updates.length === 1 ? 'payment' : 'payments'}${learnedSuffix}.`,
@@ -517,17 +567,13 @@ export function App() {
 
   async function handleUpdatePreferences(nextPrefs: UserPreferences) {
     setPreferences(nextPrefs);
-    if (isCloudMode && user) {
+    if (isNative) {
+      nativeSavePreferences(nextPrefs);
+    } else if (user && isFirebaseConfigured) {
       await saveCloudPreferences(user.uid, nextPrefs);
     } else {
       saveLocalPreferences(nextPrefs);
     }
-  }
-
-  async function handleSignInGoogle() {
-    if (!auth || !googleProvider) throw new Error('Firebase Auth not configured.');
-    await signInWithPopup(auth, googleProvider);
-    notify('Signed in with Google!');
   }
 
   async function handleSignInEmail(email: string, password: string, isSignup: boolean) {
@@ -541,6 +587,10 @@ export function App() {
   }
 
   async function handleSignOut() {
+    if (isNative) {
+      window.PebbleNative?.signOut();
+      return;
+    }
     if (!auth) return;
     await signOut(auth);
     notify('Signed out.', 'info');
@@ -551,15 +601,17 @@ export function App() {
     const localLoans = loadLocalLoans();
     if (localLoans.length === 0) return;
     await batchUpsertCloudLoans(user.uid, localLoans);
-    notify(`Uploaded ${localLoans.length} local loans to Firestore.`);
+    notify(`Uploaded ${localLoans.length} local loans.`);
   }
 
   function handleImportBackup(importedLoans: Loan[], importedPrefs?: UserPreferences) {
     const cleanLoans = importedLoans.map((l) => sanitizeLoanForFirestore(l));
-    if (isCloudMode && user) {
+    setLoans(cleanLoans);
+    if (isNative) {
+      nativeBatchUpsertLoans(cleanLoans);
+    } else if (user && isFirebaseConfigured) {
       void batchUpsertCloudLoans(user.uid, cleanLoans);
     } else {
-      setLoans(cleanLoans);
       saveLocalLoans(cleanLoans);
     }
     if (importedPrefs) {
@@ -580,59 +632,26 @@ export function App() {
     }
   }
 
-  async function handleGateGoogle() {
-    setAuthError('');
-    setAuthBusy(true);
-    try {
-      await handleSignInGoogle();
-    } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Google Sign-In failed.');
-    } finally {
-      setAuthBusy(false);
-    }
-  }
-
   const activePaymentLoan = paymentModalState
     ? loans.find((l) => l.id === paymentModalState.loanId) ?? null
     : null;
 
-  // Dedicated Sign-In Screen when Firebase is configured and user isn't signed in (zero demo accounts)
-  if (isFirebaseConfigured && authReady && !user) {
+  // Web-only Email/Password Login Screen (Android skips this completely — uses single native login!)
+  if (!isNative && isFirebaseConfigured && authReady && !user) {
     return (
       <div className="flex min-h-screen items-center justify-center p-4">
-        <div className="w-full max-w-md rounded-2xl border border-border-subtle bg-surface p-6 shadow-[0_12px_40px_-16px_rgba(20,32,27,0.14)] sm:p-8">
+        <div className="w-full max-w-sm rounded-2xl border border-border-subtle bg-surface p-6 shadow-[0_12px_40px_-16px_rgba(20,32,27,0.14)]">
           <div className="flex items-center gap-3">
             <img src="/pebble.svg" alt="Pebble" className="h-10 w-10 rounded-xl shadow-xs" />
             <div>
               <h1 className="text-xl font-extrabold tracking-tight text-ink">Pebble</h1>
               <p className="text-xs font-medium text-ink-muted">
-                Private daily micro-loan &amp; SMS installment ledger
+                Daily micro-loan &amp; SMS ledger
               </p>
             </div>
           </div>
 
-          <p className="mt-5 text-sm leading-relaxed text-ink-secondary">
-            Sign in to access your loans securely synced on Firebase free tier. No demo data — your
-            ledger is strictly private to your account.
-          </p>
-
-          <button
-            type="button"
-            disabled={authBusy}
-            onClick={() => void handleGateGoogle()}
-            className="mt-5 flex w-full items-center justify-center gap-2.5 rounded-xl border border-border-strong bg-surface px-4 py-2.5 text-sm font-semibold text-ink transition hover:bg-surface-muted disabled:opacity-50"
-          >
-            <LogIn className="h-4 w-4 text-jade" />
-            Continue with Google
-          </button>
-
-          <div className="my-4 flex items-center gap-3 text-[11px] text-ink-muted">
-            <span className="h-px flex-1 bg-border-subtle" />
-            or use email
-            <span className="h-px flex-1 bg-border-subtle" />
-          </div>
-
-          <form onSubmit={handleGateEmailSubmit} className="space-y-3">
+          <form onSubmit={handleGateEmailSubmit} className="mt-6 space-y-3">
             <div>
               <label className="block text-xs font-semibold text-ink-secondary">Email</label>
               <input
@@ -664,7 +683,7 @@ export function App() {
               disabled={authBusy}
               className="w-full rounded-xl bg-jade py-2.5 text-sm font-semibold text-white transition hover:bg-jade-hover disabled:opacity-50"
             >
-              {authIsSignup ? 'Create Free Account' : 'Sign In'}
+              {authIsSignup ? 'Create Account' : 'Sign In'}
             </button>
           </form>
 
@@ -677,10 +696,10 @@ export function App() {
               }}
               className="font-medium text-jade hover:underline"
             >
-              {authIsSignup ? 'Already have an account? Sign in' : 'New here? Create an account'}
+              {authIsSignup ? 'Already have an account? Sign in' : 'Create free account'}
             </button>
             <span className="inline-flex items-center gap-1 text-[11px] text-ink-muted">
-              <ShieldCheck className="h-3.5 w-3.5 text-jade" /> Encrypted
+              <ShieldCheck className="h-3.5 w-3.5 text-jade" /> Private
             </span>
           </div>
         </div>
@@ -689,27 +708,27 @@ export function App() {
   }
 
   return (
-    <div className="min-h-screen pb-16">
-      {/* Top Header */}
-      <header className="sticky top-0 z-30 border-b border-border-subtle/90 bg-canvas/88 backdrop-blur-md">
-        <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 py-3 sm:px-6">
-          <div className="flex items-center gap-2.5">
-            <img src="/pebble.svg" alt="Pebble" className="h-9 w-9 rounded-xl shadow-xs" />
+    <div className="min-h-screen pb-14">
+      {/* Compact Sticky Header */}
+      <header className="sticky top-0 z-30 border-b border-border-subtle/90 bg-canvas/90 backdrop-blur-md">
+        <div className="mx-auto flex max-w-5xl items-center justify-between gap-2 px-3.5 py-2.5 sm:px-5">
+          <div className="flex items-center gap-2">
+            <img src="/pebble.svg" alt="Pebble" className="h-8 w-8 rounded-xl shadow-xs" />
             <div className="leading-tight">
-              <div className="flex items-center gap-2">
-                <h1 className="text-lg font-extrabold tracking-tight text-ink">Pebble</h1>
+              <div className="flex items-center gap-1.5">
+                <h1 className="text-base font-extrabold tracking-tight text-ink">Pebble</h1>
                 <button
                   type="button"
                   onClick={() => setShowSettings(true)}
-                  className={`hidden items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold transition sm:inline-flex ${
+                  className={`hidden items-center gap-1 rounded-full border px-2 py-px text-[10px] font-semibold sm:inline-flex ${
                     isCloudMode
-                      ? 'border-jade/25 bg-jade-soft text-jade hover:bg-jade hover:text-white'
-                      : 'border-border-subtle bg-surface text-ink-secondary hover:border-border-strong hover:text-ink'
+                      ? 'border-jade/25 bg-jade-soft text-jade'
+                      : 'border-border-subtle bg-surface text-ink-secondary'
                   }`}
                 >
                   {isCloudMode ? (
                     <>
-                      <Cloud className="h-2.5 w-2.5" /> Cloud Sync
+                      <Cloud className="h-2.5 w-2.5" /> Synced
                     </>
                   ) : (
                     <>
@@ -718,20 +737,19 @@ export function App() {
                   )}
                 </button>
               </div>
-              <p className="text-[11px] font-medium text-ink-muted">
-                Daily micro-loan &amp; SMS installment ledger
-              </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5 sm:gap-2">
             <button
               type="button"
               onClick={() => setSmsModalState({ open: true, initialText: '', forcedLoanId: null })}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-border-strong bg-surface px-3 py-2 text-xs font-semibold text-ink shadow-[0_1px_2px_rgba(20,32,27,0.04)] transition hover:border-jade hover:text-jade"
+              className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-border-strong bg-surface px-2.5 text-xs font-semibold text-ink hover:border-jade hover:text-jade sm:px-3"
+              aria-label="SMS Auto-Sync and Alerts"
+              title="SMS Auto-Sync & Alerts"
             >
               <MessageSquareText className="h-4 w-4 text-jade" />
-              <span className="hidden sm:inline">Check SMS</span>
+              <span className="hidden sm:inline">SMS</span>
             </button>
             <button
               type="button"
@@ -739,17 +757,17 @@ export function App() {
                 setEditingLoan(null);
                 setShowLoanModal(true);
               }}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-jade px-3.5 py-2 text-xs font-semibold text-white shadow-xs transition hover:bg-jade-hover active:scale-[0.98]"
+              className="inline-flex h-9 items-center gap-1 rounded-xl bg-jade px-3 text-xs font-semibold text-white shadow-xs hover:bg-jade-hover active:scale-[0.98]"
             >
               <Plus className="h-4 w-4" />
-              <span>New Loan</span>
+              <span>Loan</span>
             </button>
             <button
               type="button"
               onClick={() => setShowSettings(true)}
-              className="flex h-9 w-9 items-center justify-center rounded-xl border border-border-subtle bg-surface text-ink-secondary transition hover:border-border-strong hover:text-ink"
-              aria-label="Settings and Firebase sync"
-              title="Sync, Backup & Settings"
+              className="flex h-9 w-9 items-center justify-center rounded-xl border border-border-subtle bg-surface text-ink-secondary hover:text-ink"
+              aria-label="Settings"
+              title="Settings & Backup"
             >
               <Settings className="h-4 w-4" />
             </button>
@@ -757,31 +775,31 @@ export function App() {
         </div>
       </header>
 
-      <main className="mx-auto max-w-6xl space-y-5 px-4 pt-5 sm:px-6">
+      <main className="mx-auto max-w-5xl space-y-3.5 px-3.5 pt-3.5 sm:px-5">
         {syncError && (
-          <div className="rounded-xl border border-rose-200 bg-rose-soft/60 px-4 py-2.5 text-xs font-medium text-rose-accent">
-            Cloud sync warning: {syncError}
+          <div className="rounded-xl border border-rose-200 bg-rose-soft/60 px-3.5 py-2 text-xs font-medium text-rose-accent">
+            Sync warning: {syncError}
           </div>
         )}
 
-        {/* Show KPI summary strip once at least 1 loan exists */}
+        {/* Two compact half-sized KPI cards */}
         {loans.length > 0 && (
           <PortfolioStats summary={summary} currencySymbol={preferences.currencySymbol} />
         )}
 
-        {/* Controls */}
+        {/* Filter Tabs + Search + Sort */}
         {loans.length > 0 && (
-          <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-            <div className="flex flex-wrap items-center gap-1.5">
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex items-center gap-1 overflow-x-auto pb-0.5 soft-scroll">
               {(
                 [
                   ['active', 'Active', tabCounts.active],
-                  ['pending', 'Pending Today', tabCounts.pending],
-                  ['grace', 'Over Grace', tabCounts.grace],
-                  ['completed', 'Completed', tabCounts.completed],
+                  ['pending', 'Due', tabCounts.pending],
+                  ['grace', 'Late', tabCounts.grace],
+                  ['completed', 'Done', tabCounts.completed],
                   ['all', 'All', tabCounts.all],
                   ...(tabCounts.archived > 0
-                    ? [['archived', 'Archived', tabCounts.archived]]
+                    ? [['archived', 'Arch', tabCounts.archived]]
                     : []),
                 ] as Array<[FilterTab, string, number]>
               ).map(([key, label, count]) => (
@@ -789,15 +807,15 @@ export function App() {
                   key={key}
                   type="button"
                   onClick={() => setFilterTab(key)}
-                  className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
+                  className={`inline-flex shrink-0 items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition ${
                     filterTab === key
-                      ? 'bg-ink text-white shadow-xs'
-                      : 'border border-border-subtle bg-surface text-ink-secondary hover:border-border-strong hover:text-ink'
+                      ? 'bg-ink text-white'
+                      : 'border border-border-subtle bg-surface text-ink-secondary hover:text-ink'
                   }`}
                 >
                   <span>{label}</span>
                   <span
-                    className={`rounded-full px-1.5 py-px text-[10px] tabular-nums ${
+                    className={`rounded-full px-1 text-[9px] tabular-nums ${
                       filterTab === key
                         ? 'bg-white/20 text-white'
                         : key === 'grace' && count > 0
@@ -811,15 +829,15 @@ export function App() {
               ))}
             </div>
 
-            <div className="flex items-center gap-2">
-              <div className="relative flex-1 sm:w-60 sm:flex-none">
-                <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-muted" />
+            <div className="flex items-center gap-1.5">
+              <div className="relative flex-1 sm:w-48 sm:flex-none">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-muted" />
                 <input
                   type="search"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search borrower, shop, UPI..."
-                  className="w-full rounded-xl border border-border-subtle bg-surface py-2 pl-8.5 pr-3 text-xs text-ink outline-none transition focus:border-jade focus:ring-2 focus:ring-jade/15"
+                  placeholder="Search..."
+                  className="w-full rounded-lg border border-border-subtle bg-surface py-1.5 pl-8 pr-2.5 text-xs text-ink outline-none focus:border-jade"
                 />
               </div>
 
@@ -827,37 +845,37 @@ export function App() {
                 value={sortBy}
                 onChange={(e) => setSortBy(e.target.value as SortOption)}
                 aria-label="Sort loans"
-                className="rounded-xl border border-border-subtle bg-surface px-3 py-2 text-xs font-medium text-ink-secondary outline-none transition focus:border-jade"
+                className="rounded-lg border border-border-subtle bg-surface px-2 py-1.5 text-[11px] font-medium text-ink-secondary outline-none focus:border-jade"
               >
-                <option value="pending">Sort: Pending first</option>
-                <option value="missed">Sort: Most missed</option>
-                <option value="ending">Sort: Ending soonest</option>
-                <option value="balance">Sort: Highest balance</option>
-                <option value="newest">Sort: Newest</option>
+                <option value="pending">Due first</option>
+                <option value="missed">Most missed</option>
+                <option value="ending">Ending soon</option>
+                <option value="balance">Highest left</option>
+                <option value="newest">Newest</option>
               </select>
             </div>
           </div>
         )}
 
-        {/* Loan Cards List / Clean Empty State */}
+        {/* Loan Cards */}
         {!authReady ? (
-          <div className="rounded-2xl border border-border-subtle bg-surface p-10 text-center text-sm text-ink-muted">
-            Connecting to Firebase...
+          <div className="rounded-2xl border border-border-subtle bg-surface p-8 text-center text-xs text-ink-muted">
+            Loading...
           </div>
         ) : visibleLoans.length === 0 ? (
-          <div className="rounded-2xl border border-dashed border-border-strong bg-surface/80 px-6 py-14 text-center">
-            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-jade-soft text-jade">
+          <div className="rounded-2xl border border-dashed border-border-strong bg-surface/80 px-5 py-12 text-center">
+            <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-2xl bg-jade-soft text-jade">
               <Sparkles className="h-5 w-5" />
             </div>
-            <h2 className="mt-3 text-base font-bold text-ink">
+            <h2 className="mt-3 text-sm font-bold text-ink">
               {loans.length === 0 ? 'Add your first micro-business loan' : 'No matching loans'}
             </h2>
-            <p className="mx-auto mt-1.5 max-w-md text-xs leading-relaxed text-ink-muted">
+            <p className="mx-auto mt-1 max-w-sm text-xs text-ink-muted">
               {loans.length === 0
-                ? 'Paste the borrower’s 1st installment SMS right when creating the loan — Pebble automatically learns their UPI/sender key and checks the last 3 days for you.'
-                : 'Try clearing your search or switching filter tabs.'}
+                ? 'Paste the 1st installment SMS to auto-learn sender keys and tap the SMS icon anytime to scan the last 3 days.'
+                : 'Clear your search or switch filter tabs.'}
             </p>
-            <div className="mt-5 flex flex-wrap justify-center gap-2">
+            <div className="mt-4">
               {loans.length === 0 ? (
                 <button
                   type="button"
@@ -865,7 +883,7 @@ export function App() {
                     setEditingLoan(null);
                     setShowLoanModal(true);
                   }}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-jade px-5 py-2.5 text-xs font-semibold text-white shadow-xs transition hover:bg-jade-hover"
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-jade px-4 py-2 text-xs font-semibold text-white hover:bg-jade-hover"
                 >
                   <Plus className="h-4 w-4" /> Add Your First Loan
                 </button>
@@ -876,15 +894,15 @@ export function App() {
                     setSearchQuery('');
                     setFilterTab('all');
                   }}
-                  className="rounded-xl border border-border-strong bg-surface px-4 py-2 text-xs font-semibold text-ink hover:bg-surface-muted"
+                  className="rounded-xl border border-border-strong bg-surface px-4 py-2 text-xs font-semibold text-ink"
                 >
-                  Show All Loans
+                  Show All
                 </button>
               )}
             </div>
           </div>
         ) : (
-          <div className="space-y-3">
+          <div className="space-y-2.5">
             {visibleLoans.map((item) => (
               <LoanCard
                 key={item.loan.id}
@@ -911,17 +929,6 @@ export function App() {
             ))}
           </div>
         )}
-
-        <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-border-subtle pt-4 text-[11px] text-ink-muted">
-          <span>Click any loan card to expand its full breakdown &amp; last 3 days ledger.</span>
-          <button
-            type="button"
-            onClick={() => setShowSettings(true)}
-            className="font-medium text-ink-secondary hover:text-jade"
-          >
-            {isCloudMode ? 'Firebase Spark (Free Tier) · Synced' : 'Local Storage · Settings'}
-          </button>
-        </footer>
       </main>
 
       {/* Modals */}
@@ -963,12 +970,12 @@ export function App() {
 
       {showSettings && (
         <SettingsModal
-          user={user}
+          userEmail={currentUserEmail}
+          isCloudMode={isCloudMode}
           loans={loans}
           preferences={preferences}
           onClose={() => setShowSettings(false)}
           onUpdatePreferences={(p) => void handleUpdatePreferences(p)}
-          onSignInGoogle={handleSignInGoogle}
           onSignInEmail={handleSignInEmail}
           onSignOut={handleSignOut}
           onMigrateLocalToCloud={handleMigrateLocalToCloud}
@@ -979,7 +986,7 @@ export function App() {
       {toast && (
         <div
           role="status"
-          className={`animate-toast-in fixed bottom-5 left-1/2 z-50 -translate-x-1/2 rounded-xl px-4 py-2.5 text-xs font-semibold shadow-lg ${
+          className={`animate-toast-in fixed bottom-5 left-1/2 z-50 -translate-x-1/2 rounded-xl px-4 py-2 text-xs font-semibold shadow-lg ${
             toast.tone === 'error'
               ? 'bg-rose-accent text-white'
               : toast.tone === 'info'

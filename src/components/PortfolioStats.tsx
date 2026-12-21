@@ -1,4 +1,3 @@
-import { AlertTriangle, IndianRupee, TrendingUp, Wallet } from 'lucide-react';
 import { PortfolioSummary } from '../types';
 import { formatCurrency } from '../lib/loanMath';
 
@@ -11,173 +10,98 @@ export function PortfolioStats({ summary, currencySymbol }: PortfolioStatsProps)
   const todayPct =
     summary.todayExpected > 0
       ? Math.min(100, Math.round((summary.todayCollected / summary.todayExpected) * 100))
-      : summary.todayActiveDueCount === 0
-        ? 0
-        : 100;
-
-  const principalPct =
-    summary.totalPrincipalLent > 0
-      ? Math.min(100, Math.round((summary.principalReceived / summary.totalPrincipalLent) * 100))
-      : 0;
-
-  const interestPct =
-    summary.totalInterestExpected > 0
-      ? Math.min(100, Math.round((summary.interestReceived / summary.totalInterestExpected) * 100))
       : 0;
 
   return (
     <section
       aria-label="Portfolio summary"
-      className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4"
+      className="grid grid-cols-2 gap-2.5 sm:gap-3"
     >
-      {/* Today's Collection */}
-      <div className="rounded-2xl border border-border-subtle bg-surface p-4 shadow-[0_1px_2px_rgba(20,32,27,0.04)]">
-        <div className="flex items-center justify-between">
-          <span className="text-xs font-semibold uppercase tracking-wide text-ink-muted">
+      {/* Card 1: Today's Collection */}
+      <div className="rounded-2xl border border-border-subtle bg-surface px-3.5 py-3 shadow-[0_1px_2px_rgba(20,32,27,0.04)] flex flex-col justify-between">
+        <div className="flex items-center justify-between gap-1">
+          <span className="text-[10px] font-bold uppercase tracking-wide text-ink-muted">
             Today's Collection
           </span>
-          <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-jade-soft text-jade">
-            <IndianRupee className="h-3.5 w-3.5" />
-          </span>
+          {summary.graceExceededCount > 0 && (
+            <span className="rounded-full bg-rose-soft px-1.5 py-px text-[9px] font-bold text-rose-accent tabular-nums">
+              {summary.graceExceededCount} late
+            </span>
+          )}
         </div>
-        <div className="mt-2.5 flex items-baseline gap-1.5 tabular-nums">
-          <span className="text-2xl font-bold tracking-tight text-ink">
+
+        <div className="mt-1.5 flex flex-wrap items-baseline gap-x-1 tabular-nums">
+          <span className="text-lg sm:text-xl font-extrabold tracking-tight text-ink">
             {formatCurrency(summary.todayCollected, currencySymbol)}
           </span>
-          <span className="text-xs font-medium text-ink-muted">
+          <span className="text-[11px] font-medium text-ink-muted">
             / {formatCurrency(summary.todayExpected, currencySymbol)}
           </span>
         </div>
-        <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-surface-muted">
+
+        <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-surface-muted">
           <div
             className="h-full rounded-full bg-jade transition-all duration-500"
             style={{ width: `${todayPct}%` }}
           />
         </div>
-        <p className="mt-2 text-xs text-ink-secondary tabular-nums">
-          {summary.todayActiveDueCount > 0 ? (
-            <>
-              <strong className="font-semibold text-ink">
-                {summary.todayPaidCount}/{summary.todayActiveDueCount}
-              </strong>{' '}
-              loans paid today
-              {summary.todayExpected > summary.todayCollected && (
-                <span className="text-ink-muted">
-                  {' '}
-                  · {formatCurrency(summary.todayExpected - summary.todayCollected, currencySymbol)} left
-                </span>
-              )}
-            </>
-          ) : (
-            'No active installments due today'
-          )}
-        </p>
+
+        <div className="mt-1.5 flex items-center justify-between text-[10px] text-ink-muted tabular-nums">
+          <span>
+            <strong className="font-semibold text-ink">
+              {summary.todayPaidCount}/{summary.todayActiveDueCount}
+            </strong>{' '}
+            paid
+          </span>
+          <span>
+            {summary.activeLoans} active
+          </span>
+        </div>
       </div>
 
-      {/* Principal Outstanding */}
-      <div className="rounded-2xl border border-border-subtle bg-surface p-4 shadow-[0_1px_2px_rgba(20,32,27,0.04)]">
-        <div className="flex items-center justify-between">
-          <span className="text-xs font-semibold uppercase tracking-wide text-ink-muted">
-            Principal Left
-          </span>
-          <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-indigo-soft text-indigo-accent">
-            <Wallet className="h-3.5 w-3.5" />
-          </span>
+      {/* Card 2: Total / Principal / Interest (Received / Total) */}
+      <div className="rounded-2xl border border-border-subtle bg-surface px-3.5 py-3 shadow-[0_1px_2px_rgba(20,32,27,0.04)] flex flex-col justify-between">
+        <div className="text-[10px] font-bold uppercase tracking-wide text-ink-muted">
+          Received / Total
         </div>
-        <div className="mt-2.5 flex items-baseline gap-1.5 tabular-nums">
-          <span className="text-2xl font-bold tracking-tight text-ink">
-            {formatCurrency(summary.principalRemaining, currencySymbol)}
-          </span>
-          <span className="text-xs font-medium text-ink-muted">
-            of {formatCurrency(summary.totalPrincipalLent, currencySymbol)}
-          </span>
-        </div>
-        <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-surface-muted">
-          <div
-            className="h-full rounded-full bg-indigo-accent transition-all duration-500"
-            style={{ width: `${principalPct}%` }}
-          />
-        </div>
-        <p className="mt-2 text-xs text-ink-secondary tabular-nums">
-          <strong className="font-semibold text-ink">
-            {formatCurrency(summary.principalReceived, currencySymbol)}
-          </strong>{' '}
-          principal recovered ({principalPct}%)
-        </p>
-      </div>
 
-      {/* Interest Earned vs Left */}
-      <div className="rounded-2xl border border-border-subtle bg-surface p-4 shadow-[0_1px_2px_rgba(20,32,27,0.04)]">
-        <div className="flex items-center justify-between">
-          <span className="text-xs font-semibold uppercase tracking-wide text-ink-muted">
-            Interest Earned
-          </span>
-          <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-jade-soft text-jade">
-            <TrendingUp className="h-3.5 w-3.5" />
-          </span>
-        </div>
-        <div className="mt-2.5 flex items-baseline gap-1.5 tabular-nums">
-          <span className="text-2xl font-bold tracking-tight text-jade">
-            {formatCurrency(summary.interestReceived, currencySymbol)}
-          </span>
-          <span className="text-xs font-medium text-ink-muted">
-            of {formatCurrency(summary.totalInterestExpected, currencySymbol)}
-          </span>
-        </div>
-        <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-surface-muted">
-          <div
-            className="h-full rounded-full bg-jade-mid transition-all duration-500"
-            style={{ width: `${interestPct}%` }}
-          />
-        </div>
-        <p className="mt-2 text-xs text-ink-secondary tabular-nums">
-          <strong className="font-semibold text-ink">
-            {formatCurrency(summary.interestRemaining, currencySymbol)}
-          </strong>{' '}
-          interest yet to receive
-        </p>
-      </div>
+        <div className="mt-1.5 space-y-1 text-[11px] tabular-nums">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-semibold text-ink-secondary">Total</span>
+            <span className="font-bold text-ink text-right">
+              {formatCurrency(summary.totalReceived, currencySymbol)}
+              <span className="font-normal text-ink-muted">
+                /{formatCurrency(summary.totalRepayable, currencySymbol)}
+              </span>
+            </span>
+          </div>
 
-      {/* Grace / Missed Attention */}
-      <div
-        className={`rounded-2xl border p-4 shadow-[0_1px_2px_rgba(20,32,27,0.04)] ${
-          summary.graceExceededCount > 0
-            ? 'border-rose-200 bg-rose-soft/35'
-            : 'border-border-subtle bg-surface'
-        }`}
-      >
-        <div className="flex items-center justify-between">
-          <span className="text-xs font-semibold uppercase tracking-wide text-ink-muted">
-            Grace & Missed
-          </span>
-          <span
-            className={`flex h-7 w-7 items-center justify-center rounded-lg ${
-              summary.graceExceededCount > 0
-                ? 'bg-rose-soft text-rose-accent'
-                : 'bg-amber-soft text-amber-accent'
-            }`}
-          >
-            <AlertTriangle className="h-3.5 w-3.5" />
-          </span>
+          <div className="flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1 font-medium text-ink-secondary">
+              <span className="h-1.5 w-1.5 rounded-full bg-indigo-accent" />
+              Principal
+            </span>
+            <span className="font-semibold text-ink text-right">
+              {formatCurrency(summary.principalReceived, currencySymbol)}
+              <span className="font-normal text-ink-muted">
+                /{formatCurrency(summary.totalPrincipalLent, currencySymbol)}
+              </span>
+            </span>
+          </div>
+
+          <div className="flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1 font-medium text-ink-secondary">
+              <span className="h-1.5 w-1.5 rounded-full bg-jade-mid" />
+              Interest
+            </span>
+            <span className="font-semibold text-jade text-right">
+              {formatCurrency(summary.interestReceived, currencySymbol)}
+              <span className="font-normal text-ink-muted">
+                /{formatCurrency(summary.totalInterestExpected, currencySymbol)}
+              </span>
+            </span>
+          </div>
         </div>
-        <div className="mt-2.5 flex items-baseline gap-1.5 tabular-nums">
-          <span
-            className={`text-2xl font-bold tracking-tight ${
-              summary.graceExceededCount > 0 ? 'text-rose-accent' : 'text-ink'
-            }`}
-          >
-            {summary.graceExceededCount}
-          </span>
-          <span className="text-xs font-medium text-ink-muted">
-            {summary.graceExceededCount === 1 ? 'loan' : 'loans'} over grace
-          </span>
-        </div>
-        <p className="mt-4 text-xs text-ink-secondary tabular-nums">
-          <strong className="font-semibold text-ink">{summary.totalMissedCount}</strong> total missed{' '}
-          {summary.totalMissedCount === 1 ? 'day' : 'days'} ·{' '}
-          <strong className="font-semibold text-ink">{summary.activeLoans}</strong> active,{' '}
-          {summary.completedLoans} closed
-        </p>
       </div>
     </section>
   );

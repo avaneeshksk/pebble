@@ -2,73 +2,69 @@ package com.pebble.loans.ui
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.view.LayoutInflater
+import android.provider.Settings
 import android.view.View
-import android.view.ViewGroup
+import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.EditText
-import android.widget.LinearLayout
-import android.widget.ProgressBar
 import android.widget.TextView
-import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
-import androidx.recyclerview.widget.LinearLayoutManager
-import androidx.recyclerview.widget.RecyclerView
-import com.google.android.material.bottomnavigation.BottomNavigationView
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.ListenerRegistration
 import com.pebble.loans.BuildConfig
 import com.pebble.loans.R
 import com.pebble.loans.data.ActivityLogStore
 import com.pebble.loans.data.FirestoreSync
 import com.pebble.loans.model.Loan
-import com.pebble.loans.model.ParsedSms
+import com.pebble.loans.sms.NotificationHelper
 import com.pebble.loans.sms.SmsInboxScanner
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.time.Instant
 
+/**
+ * Single-login Android host for Pebble:
+ * - Native Firebase Email/Password login (authenticates background SMS receiver forever!)
+ * - Full-screen WebView showing the Pebble Ledger with ZERO second login
+ * - Real-time Firestore listener bridged directly into window.PebbleNative
+ * - Auto-Sync controls & 3-day SMS inbox scanner appear inside the top SMS modal!
+ */
 class MainActivity : AppCompatActivity() {
 
     private lateinit var auth: FirebaseAuth
+    private lateinit var db: FirebaseFirestore
 
     private lateinit var loginContainer: View
-    private lateinit var appContainer: View
-    private lateinit var syncTab: View
-    private lateinit var ledgerTab: View
     private lateinit var webView: WebView
-    private lateinit var bottomNav: BottomNavigationView
 
-    private lateinit var tvStatus: TextView
-    private lateinit var tvUserEmail: TextView
-    private lateinit var tvScanEmpty: TextView
-    private lateinit var tvActivityLog: TextView
-    private lateinit var btnGrantPermission: Button
-    private lateinit var btnScan3Days: Button
-    private lateinit var progressScan: ProgressBar
-    private lateinit var rvSms: RecyclerView
-
-    private var loans: List<Loan> = emptyList()
-    private var scannedSms: MutableList<ParsedSms> = mutableListOf()
-    private lateinit var smsAdapter: SmsAdapter
+    private var loansListener: ListenerRegistration? = null
+    private var prefsListener: ListenerRegistration? = null
+    private var cachedLoansJson: String = "[]"
+    private var cachedPrefsJson: String = ""
+    private var pageReady = false
+    private var pendingOpenSmsModal = false
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
     ) {
-        updatePermissionUI()
-        if (hasSmsPermissions() && auth.currentUser != null) {
-            scanLast3Days()
-        }
+        pushSyncStateToWeb()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -76,45 +72,41 @@ class MainActivity : AppCompatActivity() {
         setContentView(R.layout.activity_main)
 
         auth = FirebaseAuth.getInstance()
-        bindViews()
-        setupRecycler()
+        db = FirebaseFirestore.getInstance()
+
+        loginContainer = findViewById(R.id.loginContainer)
+        webView = findViewById(R.id.webView)
+
+        pendingOpenSmsModal = intent?.getBooleanExtra(NotificationHelper.EXTRA_OPEN_SMS, false) == true
+
         setupWebView()
-        setupListeners()
+        setupLoginListeners()
+        setupBackNavigation()
         renderAuthState()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.getBooleanExtra(NotificationHelper.EXTRA_OPEN_SMS, false)) {
+            if (pageReady && auth.currentUser != null) {
+                webView.evaluateJavascript("window.__pebbleOpenSmsModal && window.__pebbleOpenSmsModal();", null)
+            } else {
+                pendingOpenSmsModal = true
+            }
+        }
     }
 
     override fun onResume() {
         super.onResume()
-        updatePermissionUI()
-        refreshActivityLog()
+        if (pageReady && auth.currentUser != null) {
+            pushSyncStateToWeb()
+        }
     }
 
-    private fun bindViews() {
-        loginContainer = findViewById(R.id.loginContainer)
-        appContainer = findViewById(R.id.appContainer)
-        syncTab = findViewById(R.id.syncTab)
-        ledgerTab = findViewById(R.id.ledgerTab)
-        webView = findViewById(R.id.webView)
-        bottomNav = findViewById(R.id.bottomNav)
-
-        tvStatus = findViewById(R.id.tvStatus)
-        tvUserEmail = findViewById(R.id.tvUserEmail)
-        tvScanEmpty = findViewById(R.id.tvScanEmpty)
-        tvActivityLog = findViewById(R.id.tvActivityLog)
-        btnGrantPermission = findViewById(R.id.btnGrantPermission)
-        btnScan3Days = findViewById(R.id.btnScan3Days)
-        progressScan = findViewById(R.id.progressScan)
-        rvSms = findViewById(R.id.rvSms)
-    }
-
-    private fun setupRecycler() {
-        smsAdapter = SmsAdapter(
-            items = scannedSms,
-            onAssignClick = { item, pos -> showAssignLoanDialog(item, pos) },
-            onAutoLogClick = { item, pos -> autoLogMatchedItem(item, pos) },
-        )
-        rvSms.layoutManager = LinearLayoutManager(this)
-        rvSms.adapter = smsAdapter
+    override fun onDestroy() {
+        stopFirestoreListeners()
+        super.onDestroy()
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -126,17 +118,29 @@ class MainActivity : AppCompatActivity() {
             loadWithOverviewMode = true
             useWideViewPort = true
         }
-        webView.webViewClient = WebViewClient()
+        webView.addJavascriptInterface(PebbleBridge(), "PebbleNative")
         webView.webChromeClient = WebChromeClient()
+        webView.webViewClient = object : WebViewClient() {
+            override fun onPageFinished(view: WebView?, url: String?) {
+                super.onPageFinished(view, url)
+                pageReady = true
+                pushLoansToWeb(cachedLoansJson)
+                if (cachedPrefsJson.isNotBlank()) pushPrefsToWeb(cachedPrefsJson)
+                pushSyncStateToWeb()
+                if (pendingOpenSmsModal) {
+                    pendingOpenSmsModal = false
+                    webView.evaluateJavascript("window.__pebbleOpenSmsModal && window.__pebbleOpenSmsModal();", null)
+                }
+            }
+        }
     }
 
-    private fun setupListeners() {
+    private fun setupLoginListeners() {
         val etEmail = findViewById<EditText>(R.id.etEmail)
         val etPassword = findViewById<EditText>(R.id.etPassword)
         val tvLoginError = findViewById<TextView>(R.id.tvLoginError)
         val btnSignIn = findViewById<Button>(R.id.btnSignIn)
         val btnSignUp = findViewById<Button>(R.id.btnSignUp)
-        val btnSignOut = findViewById<Button>(R.id.btnSignOut)
 
         btnSignIn.setOnClickListener {
             val email = etEmail.text.toString().trim()
@@ -146,12 +150,15 @@ class MainActivity : AppCompatActivity() {
                 return@setOnClickListener
             }
             tvLoginError.text = ""
+            btnSignIn.isEnabled = false
             lifecycleScope.launch {
                 try {
                     auth.signInWithEmailAndPassword(email, password).await()
                     renderAuthState()
                 } catch (e: Exception) {
                     tvLoginError.text = e.message ?: "Sign-in failed."
+                } finally {
+                    btnSignIn.isEnabled = true
                 }
             }
         }
@@ -164,77 +171,154 @@ class MainActivity : AppCompatActivity() {
                 return@setOnClickListener
             }
             tvLoginError.text = ""
+            btnSignUp.isEnabled = false
             lifecycleScope.launch {
                 try {
                     auth.createUserWithEmailAndPassword(email, password).await()
                     renderAuthState()
                 } catch (e: Exception) {
                     tvLoginError.text = e.message ?: "Account creation failed."
+                } finally {
+                    btnSignUp.isEnabled = true
                 }
             }
         }
+    }
 
-        btnSignOut.setOnClickListener {
-            auth.signOut()
-            loans = emptyList()
-            scannedSms.clear()
-            smsAdapter.notifyDataSetChanged()
-            renderAuthState()
-        }
-
-        btnGrantPermission.setOnClickListener {
-            requestRuntimePermissions()
-        }
-
-        btnScan3Days.setOnClickListener {
-            if (!hasSmsPermissions()) {
-                requestRuntimePermissions()
-                return@setOnClickListener
-            }
-            scanLast3Days()
-        }
-
-        bottomNav.setOnItemSelectedListener { item ->
-            when (item.itemId) {
-                R.id.nav_sync -> {
-                    syncTab.visibility = View.VISIBLE
-                    ledgerTab.visibility = View.GONE
-                    true
-                }
-
-                R.id.nav_ledger -> {
-                    syncTab.visibility = View.GONE
-                    ledgerTab.visibility = View.VISIBLE
-                    if (webView.url == null) {
-                        webView.loadUrl(BuildConfig.WEB_APP_URL)
+    private fun setupBackNavigation() {
+        onBackPressedDispatcher.addCallback(
+            this,
+            object : OnBackPressedCallback(true) {
+                override fun handleOnBackPressed() {
+                    if (webView.visibility == View.VISIBLE && webView.canGoBack()) {
+                        webView.goBack()
                     } else {
-                        webView.reload()
+                        finish()
                     }
-                    true
                 }
-
-                else -> false
-            }
-        }
+            },
+        )
     }
 
     private fun renderAuthState() {
         val user = auth.currentUser
         if (user == null) {
+            stopFirestoreListeners()
+            pageReady = false
+            cachedLoansJson = "[]"
+            cachedPrefsJson = ""
             loginContainer.visibility = View.VISIBLE
-            appContainer.visibility = View.GONE
+            webView.visibility = View.GONE
         } else {
             loginContainer.visibility = View.GONE
-            appContainer.visibility = View.VISIBLE
-            tvUserEmail.text = user.email ?: user.uid
-            updatePermissionUI()
-            refreshActivityLog()
+            webView.visibility = View.VISIBLE
+            startFirestoreListeners(user.uid)
+            // Always load fresh cache-busting shell once on login so UI updates appear cleanly
+            webView.loadUrl(BuildConfig.WEB_APP_URL)
             if (!hasSmsPermissions()) {
                 requestRuntimePermissions()
-            } else if (scannedSms.isEmpty()) {
-                scanLast3Days()
             }
         }
+    }
+
+    private fun toJsonValue(value: Any?): Any = when (value) {
+        null -> JSONObject.NULL
+        is Map<*, *> -> JSONObject().apply {
+            for ((k, v) in value) {
+                if (k != null) put(k.toString(), toJsonValue(v))
+            }
+        }
+        is List<*> -> JSONArray().apply {
+            for (item in value) put(toJsonValue(item))
+        }
+        is Number, is Boolean, is String -> value
+        else -> value.toString()
+    }
+
+    private fun startFirestoreListeners(uid: String) {
+        stopFirestoreListeners()
+
+        loansListener = db.collection("users").document(uid).collection("loans")
+            .addSnapshotListener { snapshot, error ->
+                if (error != null || snapshot == null) return@addSnapshotListener
+                val arr = JSONArray()
+                for (doc in snapshot.documents) {
+                    val data = doc.data ?: continue
+                    val obj = toJsonValue(data) as JSONObject
+                    if (!obj.has("id") || obj.optString("id").isBlank()) {
+                        obj.put("id", doc.id)
+                    }
+                    arr.put(obj)
+                }
+                cachedLoansJson = arr.toString()
+                if (pageReady) pushLoansToWeb(cachedLoansJson)
+            }
+
+        prefsListener = db.collection("users").document(uid)
+            .collection("settings").document("preferences")
+            .addSnapshotListener { snap, error ->
+                if (error != null || snap == null || !snap.exists()) return@addSnapshotListener
+                val data = snap.data ?: return@addSnapshotListener
+                cachedPrefsJson = (toJsonValue(data) as JSONObject).toString()
+                if (pageReady) pushPrefsToWeb(cachedPrefsJson)
+            }
+    }
+
+    private fun stopFirestoreListeners() {
+        loansListener?.remove()
+        loansListener = null
+        prefsListener?.remove()
+        prefsListener = null
+    }
+
+    private fun pushLoansToWeb(json: String) {
+        val escaped = JSONObject.quote(json)
+        runOnUiThread {
+            webView.evaluateJavascript("window.__pebbleOnLoans && window.__pebbleOnLoans($escaped);", null)
+        }
+    }
+
+    private fun pushPrefsToWeb(json: String) {
+        val escaped = JSONObject.quote(json)
+        runOnUiThread {
+            webView.evaluateJavascript("window.__pebbleOnPrefs && window.__pebbleOnPrefs($escaped);", null)
+        }
+    }
+
+    private fun pushSyncStateToWeb() {
+        val escaped = JSONObject.quote(buildAutoSyncStateJson())
+        runOnUiThread {
+            webView.evaluateJavascript("window.__pebbleOnSyncState && window.__pebbleOnSyncState($escaped);", null)
+        }
+    }
+
+    private fun pushToastToWeb(message: String, tone: String = "error") {
+        val m = JSONObject.quote(message)
+        val t = JSONObject.quote(tone)
+        runOnUiThread {
+            webView.evaluateJavascript("window.__pebbleOnToast && window.__pebbleOnToast($m, $t);", null)
+        }
+    }
+
+    private fun buildAutoSyncStateJson(): String {
+        val user = auth.currentUser
+        val logArr = JSONArray()
+        for (line in ActivityLogStore.getLines(this).take(25)) {
+            logArr.put(line)
+        }
+        val hasNotif = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) ==
+                PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+        return JSONObject().apply {
+            put("hasSmsPermission", hasSmsPermissions())
+            put("hasNotificationPermission", hasNotif)
+            put("userEmail", user?.email ?: "")
+            put("userUid", user?.uid ?: "")
+            put("activityLog", logArr)
+        }.toString()
     }
 
     private fun hasSmsPermissions(): Boolean {
@@ -256,178 +340,224 @@ class MainActivity : AppCompatActivity() {
         permissionLauncher.launch(perms.toTypedArray())
     }
 
-    private fun updatePermissionUI() {
-        if (hasSmsPermissions()) {
-            tvStatus.text = "Auto-listening ON · New bank SMS alerts log automatically"
-            tvStatus.setTextColor(ContextCompat.getColor(this, R.color.jade))
-            btnGrantPermission.visibility = View.GONE
-        } else {
-            tvStatus.text = "SMS permission needed to read bank alerts automatically"
-            tvStatus.setTextColor(ContextCompat.getColor(this, R.color.rose))
-            btnGrantPermission.visibility = View.VISIBLE
-        }
-    }
-
-    private fun refreshActivityLog() {
-        val lines = ActivityLogStore.getLines(this)
-        tvActivityLog.text = if (lines.isEmpty()) {
-            "No background SMS events yet."
-        } else {
-            lines.take(8).joinToString("\n")
-        }
-    }
-
-    private fun scanLast3Days() {
-        progressScan.visibility = View.VISIBLE
-        btnScan3Days.isEnabled = false
-        lifecycleScope.launch {
-            try {
-                val loadedLoans = withContext(Dispatchers.IO) { FirestoreSync.fetchLoans() }
-                loans = loadedLoans
-                val found = withContext(Dispatchers.IO) {
-                    SmsInboxScanner.scanLast3Days(this@MainActivity, loadedLoans)
-                }
-                scannedSms.clear()
-                scannedSms.addAll(found)
-                smsAdapter.notifyDataSetChanged()
-                tvScanEmpty.visibility = if (found.isEmpty()) View.VISIBLE else View.GONE
-                tvScanEmpty.text = if (found.isEmpty()) {
-                    "No bank credit SMS alerts found in the last 3 days."
-                } else {
-                    ""
-                }
-            } catch (e: Exception) {
-                Toast.makeText(this@MainActivity, "Scan error: ${e.message}", Toast.LENGTH_LONG).show()
-            } finally {
-                progressScan.visibility = View.GONE
-                btnScan3Days.isEnabled = true
+    private fun jsonObjectToLoan(obj: JSONObject): Loan {
+        val keywords = mutableListOf<String>()
+        val kwArr = obj.optJSONArray("matchKeywords")
+        if (kwArr != null) {
+            for (i in 0 until kwArr.length()) {
+                keywords.add(kwArr.optString(i))
             }
         }
-    }
-
-    private fun autoLogMatchedItem(item: ParsedSms, position: Int) {
-        val loan = loans.firstOrNull { it.id == item.matchedLoanId } ?: return
-        lifecycleScope.launch {
-            try {
-                val learned = withContext(Dispatchers.IO) { FirestoreSync.assignAndLearn(loan, item) }
-                val amtText = formatAmt(item.amount ?: 0.0)
-                val msg = if (learned) {
-                    "Logged $amtText → ${loan.borrowerName} (learned key)"
-                } else {
-                    "Logged $amtText → ${loan.borrowerName}"
-                }
-                ActivityLogStore.append(this@MainActivity, msg)
-                Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT).show()
-                if (position in scannedSms.indices) {
-                    scannedSms[position] = item.copy(isDuplicate = true)
-                    smsAdapter.notifyItemChanged(position)
-                }
-                refreshActivityLog()
-            } catch (e: Exception) {
-                Toast.makeText(this@MainActivity, "Save failed: ${e.message}", Toast.LENGTH_LONG).show()
+        val payments = mutableListOf<com.pebble.loans.model.PaymentEntry>()
+        val payArr = obj.optJSONArray("payments")
+        if (payArr != null) {
+            for (i in 0 until payArr.length()) {
+                val p = payArr.optJSONObject(i) ?: continue
+                payments.add(
+                    com.pebble.loans.model.PaymentEntry(
+                        id = p.optString("id"),
+                        date = p.optString("date"),
+                        amount = p.optDouble("amount", 0.0),
+                        status = p.optString("status", "paid"),
+                        source = p.optString("source", "manual"),
+                        ref = p.optString("ref", ""),
+                        note = p.optString("note", ""),
+                        rawMessage = p.optString("rawMessage", ""),
+                        createdAt = p.optString("createdAt", Instant.now().toString()),
+                    ),
+                )
             }
         }
+        return Loan(
+            id = obj.optString("id"),
+            borrowerName = obj.optString("borrowerName"),
+            businessName = obj.optString("businessName"),
+            phone = obj.optString("phone"),
+            notes = obj.optString("notes"),
+            principal = obj.optDouble("principal", 0.0),
+            totalRepayable = obj.optDouble("totalRepayable", 0.0),
+            dailyInstallment = obj.optDouble("dailyInstallment", 1.0),
+            tenureDays = obj.optInt("tenureDays", 1),
+            disbursedDate = obj.optString("disbursedDate", ""),
+            startDate = obj.optString("startDate"),
+            allowedMissedPerMonth = obj.optInt("allowedMissedPerMonth", 3),
+            graceBonusDays = obj.optInt("graceBonusDays", 0),
+            matchKeywords = keywords,
+            payments = payments,
+            status = obj.optString("status", "active"),
+            createdAt = obj.optString("createdAt", Instant.now().toString()),
+            updatedAt = Instant.now().toString(),
+        )
     }
 
-    private fun showAssignLoanDialog(item: ParsedSms, position: Int) {
-        val activeLoans = loans.filter { it.status != "archived" }
-        if (activeLoans.isEmpty()) {
-            Toast.makeText(this, "Create a loan in the Ledger tab first.", Toast.LENGTH_SHORT).show()
-            return
-        }
-        val labels = activeLoans.map {
-            "${it.borrowerName} (${formatAmt(it.dailyInstallment)}/day)"
-        }.toTypedArray()
+    inner class PebbleBridge {
 
-        AlertDialog.Builder(this)
-            .setTitle("Assign ${formatAmt(item.amount ?: 0.0)} & learn sender key")
-            .setItems(labels) { _, which ->
-                val selected = activeLoans[which]
-                lifecycleScope.launch {
-                    try {
-                        val learned = withContext(Dispatchers.IO) {
-                            FirestoreSync.assignAndLearn(selected, item)
-                        }
-                        val msg = if (learned) {
-                            "Logged & learned key for ${selected.borrowerName}!"
-                        } else {
-                            "Logged for ${selected.borrowerName}!"
-                        }
-                        ActivityLogStore.append(this@MainActivity, msg)
-                        Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT).show()
-                        if (position in scannedSms.indices) {
-                            scannedSms[position] = item.copy(
-                                matchedLoanId = selected.id,
-                                matchedBorrowerName = selected.borrowerName,
-                                confidence = "high",
-                                isDuplicate = true,
-                            )
-                            smsAdapter.notifyItemChanged(position)
-                        }
-                        refreshActivityLog()
-                    } catch (e: Exception) {
-                        Toast.makeText(this@MainActivity, "Save failed: ${e.message}", Toast.LENGTH_LONG).show()
+        @JavascriptInterface
+        fun getUserJson(): String {
+            val u = auth.currentUser ?: return ""
+            return JSONObject().apply {
+                put("uid", u.uid)
+                put("email", u.email ?: u.uid)
+            }.toString()
+        }
+
+        @JavascriptInterface
+        fun getAutoSyncStateJson(): String = buildAutoSyncStateJson()
+
+        @JavascriptInterface
+        fun requestSmsPermissions() {
+            runOnUiThread { this@MainActivity.requestRuntimePermissions() }
+        }
+
+        @JavascriptInterface
+        fun openBatterySettings() {
+            runOnUiThread {
+                try {
+                    startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                } catch (_: Exception) {
+                    openAppSettings()
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun openAppSettings() {
+            runOnUiThread {
+                val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                    data = Uri.fromParts("package", packageName, null)
+                }
+                startActivity(intent)
+            }
+        }
+
+        @JavascriptInterface
+        fun scanLast3DaysAsync() {
+            if (!hasSmsPermissions()) {
+                val err = JSONObject.quote("SMS permission not granted.")
+                runOnUiThread {
+                    webView.evaluateJavascript("window.__pebbleOnScanError && window.__pebbleOnScanError($err);", null)
+                }
+                return
+            }
+            lifecycleScope.launch {
+                try {
+                    val loans = withContext(Dispatchers.IO) { FirestoreSync.fetchLoans() }
+                    val items = withContext(Dispatchers.IO) {
+                        SmsInboxScanner.scanLast3Days(this@MainActivity, loans)
+                    }
+                    val arr = JSONArray()
+                    for (it in items) {
+                        val keysArr = JSONArray()
+                        for (k in it.extractedKeys) keysArr.put(k)
+                        arr.put(
+                            JSONObject().apply {
+                                put("rawMessage", it.rawMessage)
+                                put("senderAddress", it.senderAddress)
+                                put("direction", it.direction)
+                                put("amount", it.amount ?: JSONObject.NULL)
+                                put("date", it.date)
+                                put("ref", it.ref)
+                                put("vpaHint", it.vpaHint)
+                                put("senderHint", it.senderHint)
+                                put("extractedKeys", keysArr)
+                                put("matchedLoanId", it.matchedLoanId ?: JSONObject.NULL)
+                                put("matchedBorrowerName", it.matchedBorrowerName ?: JSONObject.NULL)
+                                put("confidence", it.confidence)
+                                put("reason", it.reason)
+                                put("isDuplicate", it.isDuplicate)
+                                put("timestampMs", it.timestampMs)
+                            },
+                        )
+                    }
+                    val escaped = JSONObject.quote(arr.toString())
+                    runOnUiThread {
+                        webView.evaluateJavascript("window.__pebbleOnScanResult && window.__pebbleOnScanResult($escaped);", null)
+                    }
+                } catch (e: Exception) {
+                    val err = JSONObject.quote(e.message ?: "Scan failed.")
+                    runOnUiThread {
+                        webView.evaluateJavascript("window.__pebbleOnScanError && window.__pebbleOnScanError($err);", null)
                     }
                 }
             }
-            .setNegativeButton("Cancel", null)
-            .show()
-    }
-
-    private fun formatAmt(amount: Double): String =
-        if (amount % 1.0 == 0.0) "₹${amount.toInt()}" else "₹$amount"
-
-    private class SmsAdapter(
-        private val items: List<ParsedSms>,
-        private val onAssignClick: (ParsedSms, Int) -> Unit,
-        private val onAutoLogClick: (ParsedSms, Int) -> Unit,
-    ) : RecyclerView.Adapter<SmsAdapter.VH>() {
-
-        class VH(view: View) : RecyclerView.ViewHolder(view) {
-            val tvAmtDate: TextView = view.findViewById(R.id.tvAmtDate)
-            val tvMatchInfo: TextView = view.findViewById(R.id.tvMatchInfo)
-            val tvRawBody: TextView = view.findViewById(R.id.tvRawBody)
-            val actionsRow: LinearLayout = view.findViewById(R.id.actionsRow)
-            val btnLogNow: Button = view.findViewById(R.id.btnLogNow)
-            val btnAssign: Button = view.findViewById(R.id.btnAssign)
         }
 
-        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
-            val v = LayoutInflater.from(parent.context).inflate(R.layout.item_sms_row, parent, false)
-            return VH(v)
-        }
-
-        override fun getItemCount(): Int = items.size
-
-        override fun onBindViewHolder(holder: VH, position: Int) {
-            val item = items[position]
-            val amt = item.amount ?: 0.0
-            val amtText = if (amt % 1.0 == 0.0) "₹${amt.toInt()}" else "₹$amt"
-            holder.tvAmtDate.text = "$amtText  ·  ${item.date}"
-
-            holder.tvMatchInfo.text = when {
-                item.isDuplicate -> "Already logged (${item.matchedBorrowerName ?: "matched"})"
-                item.matchedBorrowerName != null -> "Matched: ${item.matchedBorrowerName} (${item.reason})"
-                item.extractedKeys.isNotEmpty() -> "Unmatched · Key: ${item.extractedKeys.first()}"
-                else -> "Unmatched credit"
+        @JavascriptInterface
+        fun upsertLoan(loanJson: String) {
+            val uid = auth.currentUser?.uid ?: return
+            lifecycleScope.launch(Dispatchers.IO) {
+                try {
+                    val loan = jsonObjectToLoan(JSONObject(loanJson))
+                    db.collection("users").document(uid)
+                        .collection("loans").document(loan.id)
+                        .set(loan.toFirestoreMap())
+                        .await()
+                } catch (e: Exception) {
+                    pushToastToWeb("Save failed: ${e.message}")
+                }
             }
+        }
 
-            holder.tvRawBody.text = item.rawMessage
+        @JavascriptInterface
+        fun batchUpsertLoans(loansJson: String) {
+            val uid = auth.currentUser?.uid ?: return
+            lifecycleScope.launch(Dispatchers.IO) {
+                try {
+                    val arr = JSONArray(loansJson)
+                    val batch = db.batch()
+                    for (i in 0 until arr.length()) {
+                        val loan = jsonObjectToLoan(arr.getJSONObject(i))
+                        val ref = db.collection("users").document(uid).collection("loans").document(loan.id)
+                        batch.set(ref, loan.toFirestoreMap())
+                    }
+                    batch.commit().await()
+                } catch (e: Exception) {
+                    pushToastToWeb("Batch save failed: ${e.message}")
+                }
+            }
+        }
 
-            if (item.isDuplicate) {
-                holder.actionsRow.visibility = View.GONE
-            } else {
-                holder.actionsRow.visibility = View.VISIBLE
-                holder.btnLogNow.visibility = if (item.matchedLoanId != null) View.VISIBLE else View.GONE
-                holder.btnLogNow.setOnClickListener {
-                    val pos = holder.bindingAdapterPosition
-                    if (pos != RecyclerView.NO_POSITION) onAutoLogClick(items[pos], pos)
+        @JavascriptInterface
+        fun deleteLoan(loanId: String) {
+            val uid = auth.currentUser?.uid ?: return
+            lifecycleScope.launch(Dispatchers.IO) {
+                try {
+                    db.collection("users").document(uid)
+                        .collection("loans").document(loanId)
+                        .delete()
+                        .await()
+                } catch (e: Exception) {
+                    pushToastToWeb("Delete failed: ${e.message}")
                 }
-                holder.btnAssign.text = if (item.matchedLoanId != null) "Change Loan" else "Assign & Learn Key"
-                holder.btnAssign.setOnClickListener {
-                    val pos = holder.bindingAdapterPosition
-                    if (pos != RecyclerView.NO_POSITION) onAssignClick(items[pos], pos)
+            }
+        }
+
+        @JavascriptInterface
+        fun savePreferences(prefsJson: String) {
+            val uid = auth.currentUser?.uid ?: return
+            lifecycleScope.launch(Dispatchers.IO) {
+                try {
+                    val obj = JSONObject(prefsJson)
+                    val data = mapOf<String, Any>(
+                        "currencySymbol" to obj.optString("currencySymbol", "₹").take(5),
+                        "defaultAllowedMissedPerMonth" to obj.optInt("defaultAllowedMissedPerMonth", 3).coerceIn(0, 31),
+                        "updatedAt" to Instant.now().toString(),
+                    )
+                    db.collection("users").document(uid)
+                        .collection("settings").document("preferences")
+                        .set(data)
+                        .await()
+                } catch (e: Exception) {
+                    pushToastToWeb("Preferences failed: ${e.message}")
                 }
+            }
+        }
+
+        @JavascriptInterface
+        fun signOut() {
+            runOnUiThread {
+                auth.signOut()
+                renderAuthState()
             }
         }
     }

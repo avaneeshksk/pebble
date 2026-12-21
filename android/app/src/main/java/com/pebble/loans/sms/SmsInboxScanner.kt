@@ -14,7 +14,11 @@ import java.time.ZoneId
  */
 object SmsInboxScanner {
 
-    fun scanLast3Days(context: Context, loans: List<Loan>): List<ParsedSms> {
+    fun scanLast3Days(
+        context: Context,
+        loans: List<Loan>,
+        globalCutoffTime: String = "same_24",
+    ): List<ParsedSms> {
         val startOfThreeDaysAgoMs = LocalDate.now()
             .minusDays(2)
             .atStartOfDay(ZoneId.systemDefault())
@@ -39,7 +43,7 @@ object SmsInboxScanner {
                     val dateMs = if (dateIdx >= 0) cursor.getLong(dateIdx) else System.currentTimeMillis()
                     if (body.isBlank()) continue
 
-                    val parsed = SmsParser.parse(body, address, dateMs, loans)
+                    val parsed = SmsParser.parse(body, address, dateMs, loans, globalCutoffTime)
                     if (SmsParser.isLikelyCreditSms(parsed)) {
                         results.add(parsed)
                     }

@@ -401,6 +401,7 @@ class MainActivity : AppCompatActivity() {
             allowedMissedPerMonth = obj.optInt("allowedMissedPerMonth", 3),
             graceBonusDays = obj.optInt("graceBonusDays", 0),
             matchKeywords = keywords,
+            cutoffTime = obj.optString("cutoffTime", ""),
             payments = payments,
             status = obj.optString("status", "active"),
             createdAt = obj.optString("createdAt", Instant.now().toString()),
@@ -460,8 +461,9 @@ class MainActivity : AppCompatActivity() {
             lifecycleScope.launch {
                 try {
                     val loans = withContext(Dispatchers.IO) { FirestoreSync.fetchLoans() }
+                    val globalCutoff = withContext(Dispatchers.IO) { FirestoreSync.fetchGlobalCutoffTime() }
                     val items = withContext(Dispatchers.IO) {
-                        SmsInboxScanner.scanLast3Days(this@MainActivity, loans)
+                        SmsInboxScanner.scanLast3Days(this@MainActivity, loans, globalCutoff)
                     }
                     val arr = JSONArray()
                     for (it in items) {
@@ -559,6 +561,7 @@ class MainActivity : AppCompatActivity() {
                     val data = mapOf<String, Any>(
                         "currencySymbol" to obj.optString("currencySymbol", "₹").take(5),
                         "defaultAllowedMissedPerMonth" to obj.optInt("defaultAllowedMissedPerMonth", 3).coerceIn(0, 31),
+                        "cutoffTime" to obj.optString("cutoffTime", "same_24").ifBlank { "same_24" },
                         "updatedAt" to Instant.now().toString(),
                     )
                     db.collection("users").document(uid)

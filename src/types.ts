@@ -40,6 +40,8 @@ export interface Loan {
   allowedMissedPerMonth: number;
   graceBonusDays: number;
   matchKeywords: string[];
+  /** Optional per-loan installment cutoff override ('' or undefined = use app default). e.g. 'next_18', 'same_24' */
+  cutoffTime?: string;
   payments: PaymentEntry[];
   status: LoanStatus;
   createdAt: string;
@@ -52,6 +54,8 @@ export interface Loan {
 export interface UserPreferences {
   currencySymbol: string;
   defaultAllowedMissedPerMonth: number;
+  /** Optional global cutoff time code, e.g. 'same_24', 'next_18' */
+  cutoffTime?: string;
   updatedAt: string;
 }
 

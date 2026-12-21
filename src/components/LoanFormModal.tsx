@@ -1,7 +1,13 @@
 import { FormEvent, KeyboardEvent, useMemo, useState } from 'react';
 import { Calculator, MessageSquareText, Plus, Sparkles, X } from 'lucide-react';
 import { Loan, PaymentEntry } from '../types';
-import { addDays, formatDisplayDate, getTodayISO } from '../lib/date';
+import {
+  CUTOFF_OPTIONS,
+  addDays,
+  formatCutoffLabel,
+  formatDisplayDate,
+  getTodayISO,
+} from '../lib/date';
 import {
   formatCurrency,
   formatPercent,
@@ -26,6 +32,7 @@ interface LoanFormModalProps {
   } | null;
   currencySymbol: string;
   defaultAllowedMissedPerMonth: number;
+  defaultCutoffTime?: string;
   onClose: () => void;
   onSave: (loan: Loan) => void;
 }
@@ -43,6 +50,7 @@ export function LoanFormModal({
   prefill = null,
   currencySymbol,
   defaultAllowedMissedPerMonth,
+  defaultCutoffTime,
   onClose,
   onSave,
 }: LoanFormModalProps) {
@@ -104,6 +112,7 @@ export function LoanFormModal({
   const [graceBonusStr, setGraceBonusStr] = useState(
     String(existingLoan?.graceBonusDays ?? 0),
   );
+  const [cutoffTime, setCutoffTime] = useState(existingLoan?.cutoffTime ?? '');
 
   const [keywords, setKeywords] = useState<string[]>(
     existingLoan?.matchKeywords ?? prefill?.matchKeywords ?? [],
@@ -284,6 +293,7 @@ export function LoanFormModal({
       allowedMissedPerMonth: Math.max(0, Math.min(31, Number.parseInt(allowedMissedStr, 10) || 0)),
       graceBonusDays: Math.max(0, Math.min(365, Number.parseInt(graceBonusStr, 10) || 0)),
       matchKeywords: finalKeywords,
+      cutoffTime,
       payments,
       status: existingLoan?.status ?? 'active',
       createdAt: existingLoan?.createdAt ?? nowISO,
@@ -652,6 +662,27 @@ export function LoanFormModal({
               />
               <p className="mt-1 text-[10px] text-ink-muted">Extra allowed</p>
             </div>
+          </div>
+
+          {/* Per-loan Cutoff Time Override */}
+          <div>
+            <label className="block text-xs font-semibold text-ink-secondary">
+              Cutoff Time Override (optional)
+            </label>
+            <select
+              value={cutoffTime}
+              onChange={(e) => setCutoffTime(e.target.value)}
+              className="mt-1 w-full rounded-xl border border-border-subtle bg-surface px-3 py-2 text-xs font-medium text-ink outline-none focus:border-jade focus:ring-2 focus:ring-jade/15"
+            >
+              <option value="">
+                Use app default ({formatCutoffLabel(defaultCutoffTime)})
+              </option>
+              {CUTOFF_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
           </div>
 
           {/* Phone & SMS Match Keywords */}

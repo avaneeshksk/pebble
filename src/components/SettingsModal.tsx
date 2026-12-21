@@ -1,6 +1,7 @@
 import { ChangeEvent, FormEvent, useRef, useState } from 'react';
 import { Cloud, Database, Download, LogOut, Upload, X } from 'lucide-react';
 import { Loan, UserPreferences } from '../types';
+import { CUTOFF_OPTIONS, DEFAULT_CUTOFF_TIME } from '../lib/date';
 import { isFirebaseConfigured } from '../lib/firebase';
 import { isAndroidNativeApp } from '../lib/nativeBridge';
 import { exportLoansAsCSV, exportLoansAsJSON, loadLocalLoans } from '../lib/storage';
@@ -33,6 +34,7 @@ export function SettingsModal({
   const isNative = isAndroidNativeApp();
   const [currency, setCurrency] = useState(preferences.currencySymbol);
   const [defaultGrace, setDefaultGrace] = useState(String(preferences.defaultAllowedMissedPerMonth));
+  const [cutoffTime, setCutoffTime] = useState(preferences.cutoffTime || DEFAULT_CUTOFF_TIME);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [isSignup, setIsSignup] = useState(false);
@@ -47,6 +49,7 @@ export function SettingsModal({
     onUpdatePreferences({
       currencySymbol: (currency.trim() || '₹').slice(0, 5),
       defaultAllowedMissedPerMonth: Math.max(0, Math.min(31, Number.parseInt(defaultGrace, 10) || 0)),
+      cutoffTime,
       updatedAt: new Date().toISOString(),
     });
     setStatusMsg('Preferences saved.');
@@ -223,6 +226,29 @@ export function SettingsModal({
                   className="mt-1 w-full rounded-xl border border-border-subtle bg-surface px-3 py-1.5 text-sm text-ink tabular-nums outline-none focus:border-jade"
                 />
               </div>
+            </div>
+            <div>
+              <label className="block text-[11px] font-medium text-ink-secondary">
+                Daily Installment Cutoff Time
+              </label>
+              <select
+                value={cutoffTime}
+                onChange={(e) => setCutoffTime(e.target.value)}
+                className="mt-1 w-full rounded-xl border border-border-subtle bg-surface px-3 py-2 text-xs font-medium text-ink outline-none focus:border-jade"
+              >
+                {CUTOFF_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+              <p className="mt-1 text-[10px] text-ink-muted">
+                {cutoffTime.startsWith('next_')
+                  ? `Payments arriving before ${CUTOFF_OPTIONS.find((o) => o.value === cutoffTime)?.shortLabel.replace(' next day', '')} next day are recorded for the previous day.`
+                  : cutoffTime === 'same_24'
+                    ? 'Payments count for the calendar date they arrive (12 AM – 11:59 PM).'
+                    : `Payments arriving after ${CUTOFF_OPTIONS.find((o) => o.value === cutoffTime)?.shortLabel.replace(' same day', '')} are recorded for the next day.`}
+              </p>
             </div>
             <button
               type="button"

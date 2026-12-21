@@ -1,5 +1,12 @@
 import { ExtraPaymentAlert, Loan, ParsedSmsCandidate, SmsSplitAllocation } from '../types';
-import { addDays, getTodayISO, isValidISODate } from './date';
+import {
+  DEFAULT_CUTOFF_TIME,
+  addDays,
+  applyCutoffToDate,
+  getTodayISO,
+  isValidISODate,
+  resolveCutoffTime,
+} from './date';
 import { generateId, round2 } from './loanMath';
 
 const MONTH_MAP: Record<string, string> = {
@@ -185,6 +192,27 @@ function extractDate(text: string, fallbackToday: string): { date: string; found
   }
 
   return { date: fallbackToday, found: false };
+}
+
+/** Extract 24-hour clock hour (0..23) from an SMS timestamp if present (e.g. "00:35", "12:15 AM", "18:20"). */
+export function extractTimeHour(text: string): number | null {
+  // 12-hour format with AM/PM
+  const ampm = /\b(\d{1,2}):(\d{2})(?::\d{2})?\s*(AM|PM)\b/i.exec(text);
+  if (ampm) {
+    let h = Number(ampm[1]);
+    const meridiem = ampm[3].toUpperCase();
+    if (h >= 1 && h <= 12) {
+      if (meridiem === 'AM') h = h === 12 ? 0 : h;
+      else h = h === 12 ? 12 : h + 12;
+      return h;
+    }
+  }
+  // 24-hour HH:MM (exclude common amount strings by checking valid hour/minute)
+  const h24 = /\b(?:at|on|time)?\s*([01]?\d|2[0-3]):([0-5]\d)(?::[0-5]\d)?\b/i.exec(text);
+  if (h24) {
+    return Number(h24[1]);
+  }
+  return null;
 }
 
 function extractRef(text: string): string {
@@ -641,15 +669,18 @@ export function detectExtraPayments(
 export function parseSmsBatch(
   rawInput: string,
   loans: Loan[],
-  options?: { forcedLoanId?: string | null; todayISO?: string },
+  options?: { forcedLoanId?: string | null; todayISO?: string; globalCutoffTime?: string },
 ): ParsedSmsCandidate[] {
   const todayISO = options?.todayISO ?? getTodayISO();
+  const globalCutoff = options?.globalCutoffTime ?? DEFAULT_CUTOFF_TIME;
+  const nowHour = new Date().getHours();
   const chunks = splitMessages(rawInput);
 
   return chunks.map((rawMessage) => {
     const direction = extractDirection(rawMessage);
     const amount = extractAmount(rawMessage);
-    const { date, found: dateFoundInMessage } = extractDate(rawMessage, todayISO);
+    const { date: rawCalendarDate, found: dateFoundInMessage } = extractDate(rawMessage, todayISO);
+    const timeHourFromText = extractTimeHour(rawMessage);
     const ref = extractRef(rawMessage);
     const vpaMatch = VPA_RE.exec(rawMessage);
     const vpaHint = vpaMatch?.[1] ?? '';
@@ -664,6 +695,20 @@ export function parseSmsBatch(
       loans,
       options?.forcedLoanId,
     );
+
+    // Apply per-loan or global installment cutoff time when a time is known (or message is today's)
+    const matchedAnchorForCutoff = match.loanId ? loans.find((l) => l.id === match.loanId) : undefined;
+    const effectiveCutoff = resolveCutoffTime(matchedAnchorForCutoff?.cutoffTime, globalCutoff);
+    const hourForCutoff =
+      timeHourFromText !== null
+        ? timeHourFromText
+        : !dateFoundInMessage || rawCalendarDate === todayISO
+          ? nowHour
+          : null;
+    const date =
+      hourForCutoff !== null
+        ? applyCutoffToDate(rawCalendarDate, hourForCutoff, effectiveCutoff)
+        : rawCalendarDate;
 
     let allocations: SmsSplitAllocation[] | undefined;
     let extraAmount: number | undefined;

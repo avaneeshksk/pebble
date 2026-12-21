@@ -426,6 +426,7 @@ export function sanitizeLoanForFirestore(loan: Loan): Loan {
       .map((k) => k.trim().slice(0, 120))
       .filter(Boolean)
       .slice(0, 30),
+    ...(loan.cutoffTime ? { cutoffTime: loan.cutoffTime } : {}),
     payments: loan.payments.slice(0, 2000).map((p) => ({
       id: p.id,
       date: p.date,

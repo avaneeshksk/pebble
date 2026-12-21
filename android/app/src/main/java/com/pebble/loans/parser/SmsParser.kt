@@ -67,15 +67,16 @@ object SmsParser {
         senderAddress: String,
         timestampMs: Long,
         loans: List<Loan>,
+        globalCutoffTime: String = "same_24",
     ): ParsedSms {
         val text = rawMessage.replace(Regex("\\s+"), " ").trim()
         val direction = extractDirection(text)
         val amount = extractAmount(text)
-        val fallbackDate = Instant.ofEpochMilli(timestampMs)
-            .atZone(ZoneId.systemDefault())
-            .toLocalDate()
-            .format(isoFmt)
-        val date = extractDate(text, fallbackDate)
+        val localDateTime = Instant.ofEpochMilli(timestampMs).atZone(ZoneId.systemDefault())
+        val fallbackDate = localDateTime.toLocalDate().format(isoFmt)
+        val rawCalendarDate = extractDate(text, fallbackDate)
+        val hourFromText = extractTimeHour(text)
+        val hour24 = hourFromText ?: localDateTime.hour
         val ref = extractRef(text)
         val vpaHint = vpaRegex.find(text)?.groupValues?.getOrNull(1) ?: ""
         val senderHint = extractSenderHint(text)
@@ -88,6 +89,9 @@ object SmsParser {
             senderHint = senderHint,
             loans = loans,
         )
+
+        val effectiveCutoff = resolveCutoffTime(matchedLoan?.cutoffTime, globalCutoffTime)
+        val date = applyCutoffToDate(rawCalendarDate, hour24, effectiveCutoff)
 
         val isDuplicate = detectDuplicate(matchedLoan, date, amount, ref, loans)
 
@@ -251,6 +255,46 @@ object SmsParser {
             safeIso(year, month, day)?.let { return it }
         }
         return fallback
+    }
+
+    private fun resolveCutoffTime(loanCutoff: String?, globalCutoff: String?): String {
+        val pattern = Regex("^(same_(2[0-4])|next_([1-9]|1[0-9]|2[0-3]))$")
+        if (!loanCutoff.isNullOrBlank() && pattern.matches(loanCutoff)) return loanCutoff
+        if (!globalCutoff.isNullOrBlank() && pattern.matches(globalCutoff)) return globalCutoff
+        return "same_24"
+    }
+
+    private fun applyCutoffToDate(calendarDateIso: String, hour24: Int, cutoffCode: String): String {
+        val date = try {
+            LocalDate.parse(calendarDateIso, isoFmt)
+        } catch (_: Exception) {
+            return calendarDateIso
+        }
+        Regex("^next_(\\d{1,2})$").find(cutoffCode)?.let { m ->
+            val cutoffHour = m.groupValues[1].toInt()
+            return (if (hour24 < cutoffHour) date.minusDays(1) else date).format(isoFmt)
+        }
+        Regex("^same_(\\d{1,2})$").find(cutoffCode)?.let { m ->
+            val cutoffHour = m.groupValues[1].toInt()
+            if (cutoffHour >= 24) return calendarDateIso
+            return (if (hour24 >= cutoffHour) date.plusDays(1) else date).format(isoFmt)
+        }
+        return calendarDateIso
+    }
+
+    private fun extractTimeHour(text: String): Int? {
+        Regex("\\b(\\d{1,2}):(\\d{2})(?::\\d{2})?\\s*(AM|PM)\\b", RegexOption.IGNORE_CASE).find(text)?.let { m ->
+            var h = m.groupValues[1].toInt()
+            val mer = m.groupValues[3].uppercase(Locale.ROOT)
+            if (h in 1..12) {
+                h = if (mer == "AM") (if (h == 12) 0 else h) else (if (h == 12) 12 else h + 12)
+                return h
+            }
+        }
+        Regex("\\b(?:at|on|time)?\\s*([01]?\\d|2[0-3]):([0-5]\\d)(?::[0-5]\\d)?\\b", RegexOption.IGNORE_CASE).find(text)?.let { m ->
+            return m.groupValues[1].toInt()
+        }
+        return null
     }
 
     private fun extractRef(text: String): String {

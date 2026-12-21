@@ -7,6 +7,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { Loan, UserPreferences } from '../types';
+import { DEFAULT_CUTOFF_TIME } from './date';
 import { db } from './firebase';
 import { computeLoanMetrics, sanitizeLoanForFirestore } from './loanMath';
 
@@ -16,6 +17,7 @@ const LOCAL_PREFS_KEY = 'pebble_prefs_v2';
 export const DEFAULT_PREFERENCES: UserPreferences = {
   currencySymbol: '₹',
   defaultAllowedMissedPerMonth: 3,
+  cutoffTime: DEFAULT_CUTOFF_TIME,
   updatedAt: new Date().toISOString(),
 };
 
@@ -53,6 +55,7 @@ export function loadLocalPreferences(): UserPreferences {
           typeof parsed.defaultAllowedMissedPerMonth === 'number'
             ? Math.max(0, Math.min(31, Math.round(parsed.defaultAllowedMissedPerMonth)))
             : 3,
+        cutoffTime: parsed.cutoffTime || DEFAULT_CUTOFF_TIME,
         updatedAt: parsed.updatedAt || new Date().toISOString(),
       };
     }
@@ -143,6 +146,7 @@ export function subscribeUserPreferences(
             typeof data.defaultAllowedMissedPerMonth === 'number'
               ? data.defaultAllowedMissedPerMonth
               : 3,
+          cutoffTime: data.cutoffTime || DEFAULT_CUTOFF_TIME,
           updatedAt: data.updatedAt || new Date().toISOString(),
         });
       }
@@ -164,6 +168,7 @@ export async function saveCloudPreferences(
       0,
       Math.min(31, Math.round(prefs.defaultAllowedMissedPerMonth)),
     ),
+    ...(prefs.cutoffTime ? { cutoffTime: prefs.cutoffTime } : {}),
     updatedAt: new Date().toISOString(),
   };
   await setDoc(doc(db, 'users', userId, 'settings', 'preferences'), clean);

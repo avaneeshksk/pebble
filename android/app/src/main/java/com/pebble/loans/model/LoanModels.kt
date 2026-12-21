@@ -56,6 +56,7 @@ data class Loan(
     val allowedMissedPerMonth: Int,
     val graceBonusDays: Int,
     val matchKeywords: List<String>,
+    val cutoffTime: String = "",
     val payments: List<PaymentEntry>,
     val status: String, // "active" | "completed" | "archived"
     val createdAt: String,
@@ -76,6 +77,7 @@ data class Loan(
         "allowedMissedPerMonth" to allowedMissedPerMonth,
         "graceBonusDays" to graceBonusDays,
         "matchKeywords" to matchKeywords.take(30).map { it.take(120) },
+        "cutoffTime" to cutoffTime,
         "payments" to payments.take(2000).map { it.toFirestoreMap() },
         "status" to status,
         "createdAt" to createdAt,
@@ -102,6 +104,7 @@ data class Loan(
                 allowedMissedPerMonth = (data["allowedMissedPerMonth"] as? Number)?.toInt() ?: 3,
                 graceBonusDays = (data["graceBonusDays"] as? Number)?.toInt() ?: 0,
                 matchKeywords = rawKeywords.mapNotNull { it as? String },
+                cutoffTime = data["cutoffTime"] as? String ?: "",
                 payments = rawPayments.mapNotNull { (it as? Map<*, *>)?.let(PaymentEntry::fromMap) },
                 status = data["status"] as? String ?: "active",
                 createdAt = data["createdAt"] as? String ?: "",

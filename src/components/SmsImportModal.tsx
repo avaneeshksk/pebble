@@ -26,6 +26,7 @@ type SmsDateWindow = 'all' | 'last3' | 'today';
 interface SmsImportModalProps {
   loans: Loan[];
   currencySymbol: string;
+  globalCutoffTime?: string;
   initialText?: string;
   forcedLoanId?: string | null;
   onClose: () => void;
@@ -46,6 +47,7 @@ interface SmsImportModalProps {
 export function SmsImportModal({
   loans,
   currencySymbol,
+  globalCutoffTime,
   initialText = '',
   forcedLoanId = null,
   onClose,
@@ -148,8 +150,10 @@ export function SmsImportModal({
       if (!isNative) setCandidates([]);
       return;
     }
-    setCandidates(parseSmsBatch(rawText, loans, { forcedLoanId, todayISO }));
-  }, [rawText, loans, forcedLoanId, todayISO, isNative]);
+    setCandidates(
+      parseSmsBatch(rawText, loans, { forcedLoanId, todayISO, globalCutoffTime }),
+    );
+  }, [rawText, loans, forcedLoanId, todayISO, globalCutoffTime, isNative]);
 
   const last3DaysGaps = useMemo(() => {
     const gaps: Array<{ loan: Loan; date: string; status: string; amountDue: number }> = [];

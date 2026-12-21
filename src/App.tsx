@@ -23,7 +23,7 @@ import {
   PaymentStatus,
   UserPreferences,
 } from './types';
-import { getTodayISO } from './lib/date';
+import { getEffectiveTodayISO } from './lib/date';
 import { auth, isFirebaseConfigured } from './lib/firebase';
 import {
   computeLoanMetrics,
@@ -72,7 +72,11 @@ interface ToastState {
 
 export function App() {
   const isNative = useMemo(() => isAndroidNativeApp(), []);
-  const [todayISO] = useState(() => getTodayISO());
+  const [preferences, setPreferences] = useState<UserPreferences>(() => loadLocalPreferences());
+  const todayISO = useMemo(
+    () => getEffectiveTodayISO(preferences.cutoffTime),
+    [preferences.cutoffTime],
+  );
   const [user, setUser] = useState<User | null>(null);
   const [nativeUser, setNativeUser] = useState<{ uid: string; email: string } | null>(() =>
     getNativeUser(),
@@ -90,7 +94,6 @@ export function App() {
   const [loans, setLoans] = useState<Loan[]>(() =>
     isNative || isFirebaseConfigured ? [] : loadLocalLoans(),
   );
-  const [preferences, setPreferences] = useState<UserPreferences>(() => loadLocalPreferences());
   const [expandedId, setExpandedId] = useState<string | null>(null);
 
   const [searchQuery, setSearchQuery] = useState('');
@@ -1014,6 +1017,7 @@ export function App() {
           prefill={loanPrefill}
           currencySymbol={preferences.currencySymbol}
           defaultAllowedMissedPerMonth={preferences.defaultAllowedMissedPerMonth}
+          defaultCutoffTime={preferences.cutoffTime}
           onClose={() => {
             setShowLoanModal(false);
             setEditingLoan(null);
@@ -1027,6 +1031,7 @@ export function App() {
         <SmsImportModal
           loans={loans}
           currencySymbol={preferences.currencySymbol}
+          globalCutoffTime={preferences.cutoffTime}
           initialText={smsModalState.initialText}
           forcedLoanId={smsModalState.forcedLoanId}
           onClose={() => setSmsModalState({ open: false, initialText: '', forcedLoanId: null })}

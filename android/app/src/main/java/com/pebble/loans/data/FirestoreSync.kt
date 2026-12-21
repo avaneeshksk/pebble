@@ -35,6 +35,17 @@ object FirestoreSync {
         }
     }
 
+    suspend fun fetchGlobalCutoffTime(): String {
+        val uid = auth.currentUser?.uid ?: return "same_24"
+        return try {
+            val snap = db.collection("users").document(uid)
+                .collection("settings").document("preferences").get().await()
+            snap.getString("cutoffTime") ?: "same_24"
+        } catch (_: Exception) {
+            "same_24"
+        }
+    }
+
     /**
      * Automatically logs a high/medium confidence incoming SMS credit to Firestore.
      * Skips debits, duplicates, and unmatched/low-confidence alerts (returns Unmatched so
@@ -48,7 +59,8 @@ object FirestoreSync {
         val uid = auth.currentUser?.uid ?: return AutoLogResult.NotSignedIn
         return try {
             val loans = fetchLoans()
-            val parsed = SmsParser.parse(rawMessage, senderAddress, timestampMs, loans)
+            val globalCutoff = fetchGlobalCutoffTime()
+            val parsed = SmsParser.parse(rawMessage, senderAddress, timestampMs, loans, globalCutoff)
             if (!SmsParser.isLikelyCreditSms(parsed)) {
                 return AutoLogResult.Ignored
             }

@@ -1,6 +1,6 @@
 {
-  "name": "Pebble — Daily Loan Tracker",
-  "short_name": "Pebble",
+  "name": "Pebble Lite — Daily Loan Tracker",
+  "short_name": "Pebble Lite",
   "description": "Track micro-business daily installments, missed days, principal/interest split, and parse bank SMS alerts.",
   "start_url": "/",
   "display": "standalone",

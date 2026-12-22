@@ -961,9 +961,9 @@ export function App() {
       <div className="flex min-h-screen items-center justify-center p-4">
         <div className="w-full max-w-sm rounded-2xl border border-border-subtle bg-surface p-6 shadow-[0_12px_40px_-16px_rgba(20,32,27,0.14)]">
           <div className="flex items-center gap-3">
-            <img src="/pebble.svg" alt="Pebble" className="h-10 w-10 rounded-xl shadow-xs" />
+            <img src="/pebble.svg" alt="Pebble Lite" className="h-10 w-10 rounded-xl shadow-xs" />
             <div>
-              <h1 className="text-xl font-extrabold tracking-tight text-ink">Pebble</h1>
+              <h1 className="text-xl font-extrabold tracking-tight text-ink">Pebble Lite</h1>
               <p className="text-xs font-medium text-ink-muted">
                 Daily micro-loan &amp; SMS ledger
               </p>
@@ -1022,9 +1022,15 @@ export function App() {
       <header className="sticky top-0 z-30 border-b border-border-subtle/90 bg-canvas/90 backdrop-blur-md">
         <div className="mx-auto flex max-w-5xl items-center justify-between gap-2 px-3.5 py-2.5 sm:px-5">
           <div className="flex items-center gap-2">
-            <img src="/pebble.svg" alt="Pebble" className="h-8 w-8 rounded-xl shadow-xs" />
+            <img
+              src="/pebble.svg"
+              alt={isNative ? 'Pebble' : 'Pebble Lite'}
+              className="h-8 w-8 rounded-xl shadow-xs"
+            />
             <div className="leading-tight">
-              <h1 className="text-base font-extrabold tracking-tight text-ink">Pebble</h1>
+              <h1 className="text-base font-extrabold tracking-tight text-ink">
+                {isNative ? 'Pebble' : 'Pebble Lite'}
+              </h1>
             </div>
           </div>
 

@@ -4,9 +4,6 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.provider.Telephony
-import com.pebble.loans.data.ActivityLogStore
-import com.pebble.loans.data.AutoLogResult
-import com.pebble.loans.data.FirestoreSync
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -32,52 +29,10 @@ class SmsReceiver : BroadcastReceiver() {
         val pendingResult = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                when (val result = FirestoreSync.processIncomingSms(body, sender, timestampMs)) {
-                    is AutoLogResult.Logged -> {
-                        val amtText = formatAmt(result.amount)
-                        val suffix = if (result.splitCount > 1) " (split ×${result.splitCount})" else ""
-                        ActivityLogStore.append(
-                            context,
-                            "Logged $amtText → ${result.borrowerName}$suffix (${result.date})",
-                        )
-                        NotificationHelper.showLogged(
-                            context,
-                            result.borrowerName,
-                            result.amount,
-                            result.date,
-                            result.learnedNewKey,
-                            result.splitCount,
-                        )
-                    }
-
-                    is AutoLogResult.Unmatched -> {
-                        val amtText = formatAmt(result.amount)
-                        ActivityLogStore.append(
-                            context,
-                            "Unmatched credit $amtText (${result.hint.ifBlank { result.date }})",
-                        )
-                        NotificationHelper.showUnmatched(context, result.amount, result.hint)
-                    }
-
-                    is AutoLogResult.Duplicate -> {
-                        ActivityLogStore.append(
-                            context,
-                            "Skipped duplicate ${formatAmt(result.amount)} (${result.borrowerName})",
-                        )
-                    }
-
-                    is AutoLogResult.Error -> {
-                        ActivityLogStore.append(context, "Could not process alert")
-                    }
-
-                    AutoLogResult.Ignored, AutoLogResult.NotSignedIn -> Unit
-                }
+                AlertProcessor.processAndNotify(context, body, sender, timestampMs, sourceTag = "SMS")
             } finally {
                 pendingResult.finish()
             }
         }
     }
-
-    private fun formatAmt(amount: Double): String =
-        if (amount % 1.0 == 0.0) "₹${amount.toInt()}" else "₹$amount"
 }

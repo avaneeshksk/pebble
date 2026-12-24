@@ -20,7 +20,7 @@ object SmsParser {
     )
 
     private val creditRegex = Regex(
-        "\\b(credited|credit|received|recvd|rcvd|deposited|paid you|sent you|cr\\.?\\s+by|cr\\s+to)\\b",
+        "\\b(credited|credit|received|recvd|rcvd|deposited|paid you|sent you|you got|cr\\.?\\s+by|cr\\s+to)\\b",
         RegexOption.IGNORE_CASE,
     )
     private val debitRegex = Regex(
@@ -29,7 +29,7 @@ object SmsParser {
     )
 
     private val amountPatterns = listOf(
-        Regex("(?:credited|received|recvd|rcvd|deposited|paid you|sent you|for|of|by)\\s*(?:with\\s*)?(?:rs\\.?|inr|₹|\\$)\\s*([0-9][0-9,]*(?:\\.[0-9]{1,2})?)", RegexOption.IGNORE_CASE),
+        Regex("(?:credited|received|recvd|rcvd|deposited|paid you|sent you|you got|for|of|by)\\s*(?:with\\s*)?(?:rs\\.?|inr|₹|\\$)\\s*([0-9][0-9,]*(?:\\.[0-9]{1,2})?)", RegexOption.IGNORE_CASE),
         Regex("(?:rs\\.?|inr|₹|\\$)\\s*([0-9][0-9,]*(?:\\.[0-9]{1,2})?)\\s*(?:has been\\s*)?(?:credited|received|deposited|sent to your|paid to you)", RegexOption.IGNORE_CASE),
         Regex("(?:rs\\.?|inr|₹|\\$)\\s*([0-9][0-9,]*(?:\\.[0-9]{1,2})?)", RegexOption.IGNORE_CASE),
         Regex("(?:amount|amt)[:\\s-]*([0-9][0-9,]*(?:\\.[0-9]{1,2})?)", RegexOption.IGNORE_CASE),
@@ -49,15 +49,17 @@ object SmsParser {
         Regex("\\blinked\\s+to\\s+VPA\\s+([a-zA-Z0-9._-]+@[a-zA-Z]{2,})", RegexOption.IGNORE_CASE),
         Regex("\\bUPI/(?:CR|DR)/\\d+/([A-Za-z][A-Za-z0-9 ._-]{2,36})(?:/|$|,|\\.)", RegexOption.IGNORE_CASE),
         Regex("\\bUPI/([A-Za-z][A-Za-z0-9 ._-]{2,36})(?:/|$|,|\\.)", RegexOption.IGNORE_CASE),
-        Regex("\\bfrom\\s+([A-Za-z][A-Za-z0-9 .&'-]{2,40}?)(?:\\s+(?:on|via|ref|upi|utr|a/c|acct|account|dt|for|with|avl)\\b|[.,;\\n]|$)", RegexOption.IGNORE_CASE),
+        Regex("\\bfrom\\s+([A-Za-z][A-Za-z0-9 .&'-]{2,40}?)(?:\\s+(?:on|via|ref|upi|utr|a/c|acct|account|dt|for|with|avl|credited|received|paid|sent)\\b|[.,;\\n]|$)", RegexOption.IGNORE_CASE),
+        Regex("(?:^|\\.\\s+)([A-Za-z][A-Za-z0-9 .&'-]{2,40}?)\\s+(?:has\\s+)?(?:paid|sent)\\s+you\\b", RegexOption.IGNORE_CASE),
         Regex("\\bby\\s+(?:a/c\\s+linked\\s+to\\s+(?:VPA\\s+)?)?([A-Za-z][A-Za-z0-9 .@&'-]{2,40}?)(?:\\s+(?:on|via|ref|upi|utr|a/c|acct|account|dt|for|with|avl)\\b|[.,;\\n]|$)", RegexOption.IGNORE_CASE),
     )
 
     private val genericNoise = setOf(
         "your", "the", "a/c", "acct", "account", "bank", "upi", "imps", "neft", "rtgs",
         "ref", "utr", "rrn", "vpa", "rs", "inr", "hdfc", "icici", "sbi", "axis", "kotak",
-        "pnb", "bob", "canara", "idfc", "yes", "paytm", "phonepe", "gpay", "linked",
-        "customer", "dear", "credited", "debited", "received", "balance", "bal", "avl",
+        "pnb", "bob", "canara", "idfc", "yes", "paytm", "phonepe", "gpay", "slice", "sliceit",
+        "linked", "customer", "dear", "credited", "debited", "received", "balance", "bal", "avl",
+        "you", "someone", "savings", "money", "payment", "wallet",
     )
 
     private val genericNameNoise = setOf("the", "and", "mrs", "shri", "sri", "store", "shop", "traders")

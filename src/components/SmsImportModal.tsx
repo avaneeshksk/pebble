@@ -110,7 +110,11 @@ export function SmsImportModal({
             extractedKeys: it.extractedKeys || [],
             matchedLoanId,
             matchConfidence: forcedLoanId ? 'high' : confidence,
-            matchReason: forcedLoanId ? 'Selected for this loan' : it.reason,
+            matchReason: forcedLoanId
+              ? 'Selected for this loan'
+              : it.senderAddress === 'slice'
+                ? `slice alert · ${it.reason}`
+                : it.reason,
             isDuplicate: it.isDuplicate,
             duplicateReason: it.isDuplicate ? 'Already logged' : '',
             selected: !it.isDuplicate && Boolean(matchedLoanId && it.amount && direction !== 'debit'),
@@ -118,21 +122,21 @@ export function SmsImportModal({
         });
         setCandidates(converted);
         if (converted.length === 0) {
-          setScanError('No bank credit SMS messages found in the last 3 days.');
+          setScanError('No bank credit SMS or slice notifications found.');
         }
       } catch {
-        setScanError('Could not read scanned SMS list.');
+        setScanError('Could not read scanned alerts.');
       }
     };
     window.__pebbleOnScanError = (message: string) => {
       setScanning(false);
-      setScanError(message || 'SMS scan failed.');
+      setScanError(message || 'Scan failed.');
     };
 
-    // Auto-run 3-day inbox scan immediately when opening the modal inside Android if permitted!
+    // Auto-run inbox + slice notification scan immediately when opening the modal inside Android.
     const current = getNativeAutoSyncState();
     setNativeState(current);
-    if (current?.hasSmsPermission && !initialText.trim()) {
+    if ((current?.hasSmsPermission || current?.hasNotificationListenerAccess) && !initialText.trim()) {
       setScanning(true);
       window.PebbleNative?.scanLast3DaysAsync();
     }
@@ -255,7 +259,7 @@ export function SmsImportModal({
 
   function handleScanNow() {
     if (!window.PebbleNative) return;
-    if (!nativeState?.hasSmsPermission) {
+    if (!nativeState?.hasSmsPermission && !nativeState?.hasNotificationListenerAccess) {
       window.PebbleNative.requestSmsPermissions();
       return;
     }
@@ -263,6 +267,8 @@ export function SmsImportModal({
     setScanning(true);
     window.PebbleNative.scanLast3DaysAsync();
   }
+
+  const supportsSliceListener = Boolean(isNative && window.PebbleNative?.openNotificationAccessSettings);
 
   return (
     <div
@@ -283,13 +289,13 @@ export function SmsImportModal({
             </span>
             <div>
               <h2 id="sms-modal-title" className="text-sm sm:text-base font-bold text-ink">
-                {isNative ? 'SMS Auto-Sync & Alerts' : 'Check SMS & Bank Alerts'}
+                {isNative ? 'SMS & slice Auto-Sync' : 'Check SMS & Bank Alerts'}
               </h2>
               <p className="text-[11px] text-ink-muted">
                 {forcedLoan
                   ? `Assigning & learning keys for ${forcedLoan.borrowerName}`
                   : isNative
-                    ? 'Auto-reads incoming credit SMS and scans the last 3 days.'
+                    ? 'Auto-reads incoming credit SMS and slice payment notifications.'
                     : 'Paste bank/UPI credit SMS to match loans & learn sender keys.'}
               </p>
             </div>
@@ -309,16 +315,26 @@ export function SmsImportModal({
           {isNative && (
             <div className="rounded-xl border border-border-subtle bg-canvas/70 p-3.5 space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-xs font-bold">
+                <div className="flex flex-wrap items-center gap-2 text-xs font-bold">
                   {nativeState?.hasSmsPermission ? (
                     <span className="inline-flex items-center gap-1.5 text-jade">
-                      <CheckCircle2 className="h-4 w-4" /> Auto-listening ON
+                      <CheckCircle2 className="h-4 w-4" /> SMS ON
                     </span>
                   ) : (
                     <span className="inline-flex items-center gap-1.5 text-rose-accent">
-                      <ShieldAlert className="h-4 w-4" /> SMS permission needed
+                      <ShieldAlert className="h-4 w-4" /> SMS off
                     </span>
                   )}
+                  {supportsSliceListener &&
+                    (nativeState?.hasNotificationListenerAccess ? (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-jade-soft px-2 py-0.5 text-[10px] font-semibold text-jade">
+                        <CheckCircle2 className="h-3 w-3" /> slice ON
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-amber-soft px-2 py-0.5 text-[10px] font-semibold text-amber-accent">
+                        slice off
+                      </span>
+                    ))}
                 </div>
 
                 <div className="flex items-center gap-1.5">
@@ -351,6 +367,16 @@ export function SmsImportModal({
                   </button>
                 ) : null}
 
+                {supportsSliceListener && !nativeState?.hasNotificationListenerAccess ? (
+                  <button
+                    type="button"
+                    onClick={() => window.PebbleNative?.openNotificationAccessSettings?.()}
+                    className="flex-1 rounded-xl border border-jade/30 bg-jade-soft px-3 py-2 text-xs font-semibold text-jade hover:bg-jade hover:text-white"
+                  >
+                    Enable slice Alerts
+                  </button>
+                ) : null}
+
                 <button
                   type="button"
                   disabled={scanning}
@@ -358,7 +384,7 @@ export function SmsImportModal({
                   className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-jade px-3 py-2 text-xs font-semibold text-white hover:bg-jade-hover disabled:opacity-60"
                 >
                   <RefreshCw className={`h-3.5 w-3.5 ${scanning ? 'animate-spin' : ''}`} />
-                  {scanning ? 'Scanning inbox...' : 'Scan Last 3 Days SMS'}
+                  {scanning ? 'Scanning...' : 'Scan SMS & slice'}
                 </button>
               </div>
 

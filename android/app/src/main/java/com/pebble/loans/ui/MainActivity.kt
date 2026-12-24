@@ -34,8 +34,12 @@ import com.pebble.loans.R
 import com.pebble.loans.data.ActivityLogStore
 import com.pebble.loans.data.FirestoreSync
 import com.pebble.loans.model.Loan
+import com.pebble.loans.model.ParsedSms
+import com.pebble.loans.parser.SmsParser
 import com.pebble.loans.sms.NotificationHelper
+import com.pebble.loans.sms.SliceNotificationListener
 import com.pebble.loans.sms.SmsInboxScanner
+import kotlin.math.abs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
@@ -458,6 +462,7 @@ class MainActivity : AppCompatActivity() {
         return JSONObject().apply {
             put("hasSmsPermission", hasSmsPermissions())
             put("hasNotificationPermission", hasNotif)
+            put("hasNotificationListenerAccess", SliceNotificationListener.isEnabled(this@MainActivity))
             put("userEmail", user?.email ?: "")
             put("userUid", user?.uid ?: "")
             put("activityLog", logArr)
@@ -682,9 +687,22 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
+        fun openNotificationAccessSettings() {
+            runOnUiThread {
+                try {
+                    startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                } catch (_: Exception) {
+                    openAppSettings()
+                }
+            }
+        }
+
+        @JavascriptInterface
         fun scanLast3DaysAsync() {
-            if (!hasSmsPermissions()) {
-                val err = JSONObject.quote("SMS permission not granted.")
+            val smsOk = hasSmsPermissions()
+            val notifOk = SliceNotificationListener.isEnabled(this@MainActivity)
+            if (!smsOk && !notifOk) {
+                val err = JSONObject.quote("Grant SMS or Notification Access permission first.")
                 runOnUiThread {
                     webView.evaluateJavascript("window.__pebbleOnScanError && window.__pebbleOnScanError($err);", null)
                 }
@@ -694,9 +712,39 @@ class MainActivity : AppCompatActivity() {
                 try {
                     val loans = withContext(Dispatchers.IO) { FirestoreSync.fetchLoans() }
                     val globalCutoff = withContext(Dispatchers.IO) { FirestoreSync.fetchGlobalCutoffTime() }
-                    val items = withContext(Dispatchers.IO) {
-                        SmsInboxScanner.scanLast3Days(this@MainActivity, loans, globalCutoff)
+                    val smsItems = if (smsOk) {
+                        withContext(Dispatchers.IO) {
+                            SmsInboxScanner.scanLast3Days(this@MainActivity, loans, globalCutoff)
+                        }
+                    } else {
+                        emptyList()
                     }
+                    val sliceItems = if (notifOk) {
+                        withContext(Dispatchers.IO) {
+                            val active = SliceNotificationListener.instance?.getActiveSliceAlerts().orEmpty()
+                            active.mapNotNull { alert ->
+                                val parsed = SmsParser.parse(alert.body, "slice", alert.timestampMs, loans, globalCutoff)
+                                if (SmsParser.isLikelyCreditSms(parsed)) parsed else null
+                            }
+                        }
+                    } else {
+                        emptyList()
+                    }
+                    // Keep SMS results preferred; include slice drawer alerts that aren't already represented.
+                    val items = mutableListOf<ParsedSms>().apply {
+                        addAll(smsItems)
+                        for (s in sliceItems) {
+                            val amt = s.amount ?: continue
+                            val alreadyInSms = smsItems.any { sms ->
+                                val smsAmt = sms.amount ?: return@any false
+                                sms.date == s.date &&
+                                    abs(smsAmt - amt) < 0.01 &&
+                                    ((sms.matchedLoanId != null && sms.matchedLoanId == s.matchedLoanId) ||
+                                        (sms.ref.length >= 6 && sms.ref.equals(s.ref, ignoreCase = true)))
+                            }
+                            if (!alreadyInSms) add(s)
+                        }
+                    }.sortedByDescending { it.timestampMs }
                     val arr = JSONArray()
                     for (it in items) {
                         val keysArr = JSONArray()

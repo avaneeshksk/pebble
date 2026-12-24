@@ -50,7 +50,8 @@ const SENDER_PATTERNS: RegExp[] = [
   /\blinked\s+to\s+VPA\s+([a-zA-Z0-9._-]+@[a-zA-Z]{2,})/i,
   /\bUPI\/(?:CR|DR)\/\d+\/([A-Za-z][A-Za-z0-9 ._-]{2,36})(?:\/|$|,|\.)/i,
   /\bUPI\/([A-Za-z][A-Za-z0-9 ._-]{2,36})(?:\/|$|,|\.)/i,
-  /\bfrom\s+([A-Za-z][A-Za-z0-9 .&'-]{2,40}?)(?:\s+(?:on|via|ref|upi|utr|a\/c|acct|account|dt|for|with|avl)\b|[.,;\n]|$)/i,
+  /\bfrom\s+([A-Za-z][A-Za-z0-9 .&'-]{2,40}?)(?:\s+(?:on|via|ref|upi|utr|a\/c|acct|account|dt|for|with|avl|credited|received|paid|sent)\b|[.,;\n]|$)/i,
+  /(?:^|\.\s+)([A-Za-z][A-Za-z0-9 .&'-]{2,40}?)\s+(?:has\s+)?(?:paid|sent)\s+you\b/i,
   /\bby\s+(?:a\/c\s+linked\s+to\s+(?:VPA\s+)?)?([A-Za-z][A-Za-z0-9 .@&'-]{2,40}?)(?:\s+(?:on|via|ref|upi|utr|a\/c|acct|account|dt|for|with|avl)\b|[.,;\n]|$)/i,
 ];
 
@@ -84,6 +85,8 @@ const GENERIC_NOISE = new Set([
   'paytm',
   'phonepe',
   'gpay',
+  'slice',
+  'sliceit',
   'linked',
   'customer',
   'dear',
@@ -93,6 +96,12 @@ const GENERIC_NOISE = new Set([
   'balance',
   'bal',
   'avl',
+  'you',
+  'someone',
+  'savings',
+  'money',
+  'payment',
+  'wallet',
 ]);
 
 /** Split pasted raw text into separate SMS/bank alert chunks. */

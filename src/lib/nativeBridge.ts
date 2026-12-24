@@ -21,6 +21,7 @@ export interface NativeSmsItem {
 export interface NativeAutoSyncState {
   hasSmsPermission: boolean;
   hasNotificationPermission: boolean;
+  hasNotificationListenerAccess?: boolean;
   userEmail: string;
   userUid: string;
   activityLog: string[];
@@ -62,6 +63,7 @@ export interface PebbleNativeInterface {
   getAppVersionJson?: () => string;
   downloadAndInstallUpdate?: (apkUrl: string) => void;
   requestSmsPermissions: () => void;
+  openNotificationAccessSettings?: () => void;
   scanLast3DaysAsync: () => void;
   upsertLoan: (loanJson: string) => void;
   batchUpsertLoans: (loansJson: string) => void;

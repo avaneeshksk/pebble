@@ -6,6 +6,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import com.pebble.loans.R
 import com.pebble.loans.ui.MainActivity
 
@@ -70,7 +71,8 @@ object NotificationHelper {
         )
 
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_pebble_logo)
+            .setSmallIcon(R.drawable.ic_stat_pebble)
+            .setColor(ContextCompat.getColor(context, R.color.jade))
             .setContentTitle(title)
             .setContentText(message)
             .setStyle(NotificationCompat.BigTextStyle().bigText(message))

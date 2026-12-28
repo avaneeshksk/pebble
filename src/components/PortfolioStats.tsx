@@ -57,7 +57,7 @@ export function PortfolioStats({ summary, currencySymbol }: PortfolioStatsProps)
       {/* Card 2: Total / Principal / Interest / Waived off */}
       <div className="rounded-2xl border border-border-subtle bg-surface px-3 py-3 shadow-[0_1px_2px_rgba(20,32,27,0.04)] flex flex-col justify-between">
         <div className="text-[10px] font-bold uppercase tracking-wide text-ink-muted">
-          Received / Total
+          Total Collection
         </div>
 
         <div className="mt-1.5 space-y-0.5 text-[11px] tabular-nums">

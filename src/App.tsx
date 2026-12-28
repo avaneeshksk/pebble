@@ -19,6 +19,7 @@ import {
 import {
   Loan,
   LoanWithMetrics,
+  ParsedSmsCandidate,
   PaymentEntry,
   PaymentStatus,
   UserPreferences,
@@ -61,7 +62,7 @@ import {
 } from './lib/storage';
 import { PortfolioStats } from './components/PortfolioStats';
 import { LoanCard } from './components/LoanCard';
-import { LoanFormModal } from './components/LoanFormModal';
+import { LoanFormModal, LoanFormPrefill } from './components/LoanFormModal';
 import { SmsImportModal } from './components/SmsImportModal';
 import { PaymentModal } from './components/PaymentModal';
 import { CloseLoanModal } from './components/CloseLoanModal';
@@ -145,15 +146,7 @@ export function App() {
 
   const [showLoanModal, setShowLoanModal] = useState(false);
   const [editingLoan, setEditingLoan] = useState<Loan | null>(null);
-  const [loanPrefill, setLoanPrefill] = useState<{
-    borrowerName: string;
-    businessName: string;
-    phone: string;
-    matchKeywords: string[];
-    dailyInstallment?: number;
-    startDate?: string;
-    notes?: string;
-  } | null>(null);
+  const [loanPrefill, setLoanPrefill] = useState<LoanFormPrefill | null>(null);
   const [dismissedExtraKeys, setDismissedExtraKeys] = useState<Set<string>>(() => new Set());
 
   const [smsModalState, setSmsModalState] = useState<{
@@ -756,6 +749,23 @@ export function App() {
       dailyInstallment: extraAmount,
       startDate: date,
       notes: 'Additional loan',
+    });
+    setShowLoanModal(true);
+  }
+
+  function handleRequestNewLoanFromSms(candidate: ParsedSmsCandidate) {
+    const phoneKey =
+      candidate.extractedKeys.find((k) => /^[6-9]\d{9}$/.test(k.replace(/\D/g, '').slice(-10))) ??
+      '';
+    setEditingLoan(null);
+    setLoanPrefill({
+      borrowerName: candidate.senderHint || '',
+      businessName: '',
+      phone: phoneKey,
+      matchKeywords: candidate.extractedKeys,
+      dailyInstallment: candidate.amount ?? undefined,
+      startDate: candidate.date,
+      rawSms: candidate.rawMessage,
     });
     setShowLoanModal(true);
   }
@@ -1393,6 +1403,7 @@ export function App() {
           forcedLoanId={smsModalState.forcedLoanId}
           onClose={() => setSmsModalState({ open: false, initialText: '', forcedLoanId: null })}
           onRequestNewLoanForExtra={handleRequestNewLoanForExtra}
+          onRequestNewLoanFromSms={handleRequestNewLoanFromSms}
           onCommitPayments={handleCommitSmsPayments}
         />
       )}

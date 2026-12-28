@@ -166,11 +166,9 @@ export function computeLoanMetrics(loan: Loan, todayISO: string = getTodayISO())
 
   const tenureShiftDays = diffDays(effectiveEndDate, originalEndDate);
 
-  // Build day-by-day ledger covering AT LEAST the last 3 days (today, yesterday, 2 days ago)
-  // even when a loan was just created, plus all elapsed loan days up to max(today, lastPaymentDate).
-  // Days strictly before loan.startDate are labeled 'prestart' and never counted as missed.
-  const threeDaysStart = addDays(todayISO, -2);
-  let minLedgerDate = loan.startDate < threeDaysStart ? loan.startDate : threeDaysStart;
+  // Build day-by-day ledger from loan.startDate (or an earlier actual payment date if present)
+  // through max(today, lastPaymentDate). No synthetic "Before start" rows are added.
+  let minLedgerDate = loan.startDate;
   for (const dateKey of paymentsByDate.keys()) {
     if (dateKey < minLedgerDate) minLedgerDate = dateKey;
   }

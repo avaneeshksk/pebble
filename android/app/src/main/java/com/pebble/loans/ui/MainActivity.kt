@@ -740,7 +740,11 @@ class MainActivity : AppCompatActivity() {
                                 sms.date == s.date &&
                                     abs(smsAmt - amt) < 0.01 &&
                                     ((sms.matchedLoanId != null && sms.matchedLoanId == s.matchedLoanId) ||
-                                        (sms.ref.length >= 6 && sms.ref.equals(s.ref, ignoreCase = true)))
+                                        (sms.ref.length >= 6 && sms.ref.equals(s.ref, ignoreCase = true)) ||
+                                        (sms.vpaHint.isNotBlank() && sms.vpaHint.equals(s.vpaHint, ignoreCase = true)) ||
+                                        (sms.senderHint.isNotBlank() && s.senderHint.isNotBlank() &&
+                                            (sms.senderHint.contains(s.senderHint, ignoreCase = true) ||
+                                                s.senderHint.contains(sms.senderHint, ignoreCase = true))))
                             }
                             if (!alreadyInSms) add(s)
                         }

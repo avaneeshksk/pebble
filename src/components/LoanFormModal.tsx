@@ -1,11 +1,11 @@
-import { FormEvent, KeyboardEvent, useMemo, useState } from 'react';
-import { Calculator, MessageSquareText, Plus, Sparkles, X } from 'lucide-react';
+import { FormEvent, useEffect, useMemo, useState } from 'react';
+import { Calculator, MessageSquareText, Sparkles, X } from 'lucide-react';
 import { Loan, PaymentEntry } from '../types';
 import {
   CUTOFF_OPTIONS,
-  addDays,
   formatCutoffLabel,
   formatDisplayDate,
+  addDays,
   getTodayISO,
 } from '../lib/date';
 import {
@@ -15,21 +15,27 @@ import {
   round2,
   sanitizeLoanForFirestore,
 } from '../lib/loanMath';
+import {
+  NativeSmsItem,
+  getNativeAutoSyncState,
+  isAndroidNativeApp,
+} from '../lib/nativeBridge';
 import { mergeKeywords, parseFirstInstallmentMessage } from '../lib/smsParser';
 
-type CalcMode = 'daily' | 'total' | 'rate';
+export interface LoanFormPrefill {
+  borrowerName: string;
+  businessName: string;
+  phone: string;
+  matchKeywords: string[];
+  dailyInstallment?: number;
+  startDate?: string;
+  notes?: string;
+  rawSms?: string;
+}
 
 interface LoanFormModalProps {
   existingLoan?: Loan | null;
-  prefill?: {
-    borrowerName: string;
-    businessName: string;
-    phone: string;
-    matchKeywords: string[];
-    dailyInstallment?: number;
-    startDate?: string;
-    notes?: string;
-  } | null;
+  prefill?: LoanFormPrefill | null;
   currencySymbol: string;
   defaultAllowedMissedPerMonth: number;
   defaultCutoffTime?: string;
@@ -37,13 +43,46 @@ interface LoanFormModalProps {
   onSave: (loan: Loan) => void;
 }
 
-const TENURE_PRESETS = [
-  { label: '1 mo (30d)', days: 30 },
-  { label: '2 mo (60d)', days: 60 },
-  { label: '3 mo (90d)', days: 90 },
-  { label: '100 days', days: 100 },
-  { label: '4 mo (120d)', days: 120 },
+interface LoanPlan {
+  id: string;
+  label: string;
+  group: 'under50k' | '50kplus';
+  principal: number;
+  tenureDays: number;
+  totalRepayable: number;
+}
+
+const LOAN_PLANS: LoanPlan[] = [
+  { id: 'p_10k', label: '₹10,000 (10% · 60 days)', group: 'under50k', principal: 10000, tenureDays: 60, totalRepayable: 11000 },
+  { id: 'p_15k', label: '₹15,000 (10% · 60 days)', group: 'under50k', principal: 15000, tenureDays: 60, totalRepayable: 16500 },
+  { id: 'p_20k', label: '₹20,000 (10% · 60 days)', group: 'under50k', principal: 20000, tenureDays: 60, totalRepayable: 22000 },
+  { id: 'p_25k', label: '₹25,000 (10% · 60 days)', group: 'under50k', principal: 25000, tenureDays: 60, totalRepayable: 27500 },
+  { id: 'p_30k', label: '₹30,000 (10% · 60 days)', group: 'under50k', principal: 30000, tenureDays: 60, totalRepayable: 33000 },
+  { id: 'p_40k', label: '₹40,000 (10% · 60 days)', group: 'under50k', principal: 40000, tenureDays: 60, totalRepayable: 44000 },
+  { id: 'p_57k', label: '₹57,300 → ₹70,000 (70 days)', group: '50kplus', principal: 57300, tenureDays: 70, totalRepayable: 70000 },
+  { id: 'p_64k', label: '₹64,600 → ₹80,000 (80 days)', group: '50kplus', principal: 64600, tenureDays: 80, totalRepayable: 80000 },
+  { id: 'p_72k', label: '₹72,100 → ₹90,000 (90 days)', group: '50kplus', principal: 72100, tenureDays: 90, totalRepayable: 90000 },
+  { id: 'p_80k', label: '₹80,000 → ₹1,00,000 (100 days)', group: '50kplus', principal: 80000, tenureDays: 100, totalRepayable: 100000 },
 ];
+
+const TENURE_PRESETS = [60, 70, 80, 90, 100];
+
+const HIGH_VALUE_PLANS = new Map<number, { tenureDays: number; totalRepayable: number }>([
+  [57300, { tenureDays: 70, totalRepayable: 70000 }],
+  [64600, { tenureDays: 80, totalRepayable: 80000 }],
+  [72100, { tenureDays: 90, totalRepayable: 90000 }],
+  [80000, { tenureDays: 100, totalRepayable: 100000 }],
+]);
+
+function suggestPlanForPrincipal(principal: number): { tenureDays: number; totalRepayable: number } | null {
+  if (!Number.isFinite(principal) || principal <= 0) return null;
+  const high = HIGH_VALUE_PLANS.get(Math.round(principal));
+  if (high) return high;
+  if (principal < 50000) {
+    return { tenureDays: 60, totalRepayable: round2(principal * 1.1) };
+  }
+  return null;
+}
 
 export function LoanFormModal({
   existingLoan,
@@ -55,6 +94,7 @@ export function LoanFormModal({
   onSave,
 }: LoanFormModalProps) {
   const isEditing = Boolean(existingLoan);
+  const isNative = isAndroidNativeApp();
   const today = getTodayISO();
 
   const [borrowerName, setBorrowerName] = useState(
@@ -66,43 +106,34 @@ export function LoanFormModal({
   const [phone, setPhone] = useState(existingLoan?.phone ?? prefill?.phone ?? '');
   const [notes, setNotes] = useState(existingLoan?.notes ?? prefill?.notes ?? '');
 
-  const suggestedDaily = prefill?.dailyInstallment;
-  const [principalStr, setPrincipalStr] = useState(
-    existingLoan
-      ? String(existingLoan.principal)
-      : suggestedDaily
-        ? String(Math.round(suggestedDaily * 50))
-        : '30000',
-  );
-  const [tenureDaysStr, setTenureDaysStr] = useState(
+  // Preselect Custom by default (per request) — also match existing loan if editing.
+  const [selectedPlanId, setSelectedPlanId] = useState<string>(() => {
+    if (!existingLoan) return 'custom';
+    const match = LOAN_PLANS.find(
+      (p) =>
+        Math.abs(p.principal - existingLoan.principal) < 0.01 &&
+        p.tenureDays === existingLoan.tenureDays &&
+        Math.abs(p.totalRepayable - existingLoan.totalRepayable) < 0.01,
+    );
+    return match ? match.id : 'custom';
+  });
+
+  const [principalStr, setPrincipalStr] = useState(() => {
+    if (existingLoan) return String(existingLoan.principal);
+    return '';
+  });
+  const [tenureDaysStr, setTenureDaysStr] = useState(() =>
     existingLoan ? String(existingLoan.tenureDays) : '60',
   );
-  const [calcMode, setCalcMode] = useState<CalcMode>('daily');
-  const [dailyStr, setDailyStr] = useState(
-    existingLoan
-      ? String(existingLoan.dailyInstallment)
-      : suggestedDaily
-        ? String(suggestedDaily)
-        : '600',
-  );
-  const [totalStr, setTotalStr] = useState(
-    existingLoan
-      ? String(existingLoan.totalRepayable)
-      : suggestedDaily
-        ? String(Math.round(suggestedDaily * 60))
-        : '36000',
-  );
-  const [rateStr, setRateStr] = useState(() => {
-    if (!existingLoan || existingLoan.principal <= 0) return '20';
-    return String(
-      round2(((existingLoan.totalRepayable - existingLoan.principal) / existingLoan.principal) * 100),
-    );
+  const [totalStr, setTotalStr] = useState(() => {
+    if (existingLoan) return String(existingLoan.totalRepayable);
+    return '';
   });
+  const [totalTouched, setTotalTouched] = useState(isEditing);
 
   const [disbursedDate, setDisbursedDate] = useState(
     existingLoan?.disbursedDate ?? prefill?.startDate ?? today,
   );
-  // Default first installment date to today so last-3-days checking starts immediately
   const [startDate, setStartDate] = useState(
     existingLoan?.startDate ?? prefill?.startDate ?? today,
   );
@@ -114,15 +145,70 @@ export function LoanFormModal({
   );
   const [cutoffTime, setCutoffTime] = useState(existingLoan?.cutoffTime ?? '');
 
-  const [keywords, setKeywords] = useState<string[]>(
+  // Keywords remain tracked silently for SMS/slice auto-matching.
+  const [keywords] = useState<string[]>(
     existingLoan?.matchKeywords ?? prefill?.matchKeywords ?? [],
   );
-  const [keywordInput, setKeywordInput] = useState('');
 
-  // First installment SMS auto-learn state
-  const [firstSmsText, setFirstSmsText] = useState('');
+  // Recent detected credit transactions (Android SMS + slice drawer) for the 1st Installment SMS dropdown.
+  const [recentAlerts, setRecentAlerts] = useState<NativeSmsItem[]>([]);
+  const [loadingAlerts, setLoadingAlerts] = useState(false);
+
+  // smsChoice: '' = none | 'manual' = paste box | 'prefill' = prefilled SMS | 'alert:<idx>' = detected alert
+  const [smsChoice, setSmsChoice] = useState<string>(prefill?.rawSms ? 'prefill' : '');
+  const [manualSmsText, setManualSmsText] = useState('');
   const [recordFirstSmsPayment, setRecordFirstSmsPayment] = useState(!isEditing);
   const [error, setError] = useState('');
+
+  useEffect(() => {
+    if (!isNative) return;
+    const syncState = getNativeAutoSyncState();
+    if (!syncState?.hasSmsPermission && !syncState?.hasNotificationListenerAccess) return;
+
+    const prevOnResult = window.__pebbleOnScanResult;
+    const prevOnError = window.__pebbleOnScanError;
+
+    window.__pebbleOnScanResult = (itemsJson: string) => {
+      setLoadingAlerts(false);
+      try {
+        const items = JSON.parse(itemsJson) as NativeSmsItem[];
+        const credits = items.filter((it) => it.direction !== 'debit' && it.amount && it.amount > 0);
+        setRecentAlerts(credits.slice(0, 20));
+      } catch {
+        // ignore malformed scan output
+      }
+    };
+    window.__pebbleOnScanError = () => {
+      setLoadingAlerts(false);
+    };
+
+    setLoadingAlerts(true);
+    try {
+      window.PebbleNative?.scanLast3DaysAsync?.();
+    } catch {
+      setLoadingAlerts(false);
+    }
+
+    return () => {
+      window.__pebbleOnScanResult = prevOnResult;
+      window.__pebbleOnScanError = prevOnError;
+    };
+  }, [isNative]);
+
+  const firstSmsText = useMemo(() => {
+    if (smsChoice === 'manual') return manualSmsText;
+    if (smsChoice === 'prefill') return prefill?.rawSms ?? '';
+    if (smsChoice.startsWith('alert:')) {
+      const idx = Number.parseInt(smsChoice.slice(6), 10);
+      return Number.isFinite(idx) ? (recentAlerts[idx]?.rawMessage ?? '') : '';
+    }
+    return '';
+  }, [smsChoice, manualSmsText, prefill?.rawSms, recentAlerts]);
+
+  const selectedPlan = useMemo(
+    () => (selectedPlanId === 'custom' ? null : LOAN_PLANS.find((p) => p.id === selectedPlanId) ?? null),
+    [selectedPlanId],
+  );
 
   const parsedFirstSms = useMemo(() => {
     if (!firstSmsText.trim()) return null;
@@ -130,24 +216,17 @@ export function LoanFormModal({
   }, [firstSmsText, today]);
 
   const preview = useMemo(() => {
-    const principal = Math.max(0, Number.parseFloat(principalStr) || 0);
-    const tenureDays = Math.max(1, Math.round(Number.parseFloat(tenureDaysStr) || 1));
+    const principal = selectedPlan
+      ? selectedPlan.principal
+      : Math.max(0, Number.parseFloat(principalStr) || 0);
+    const tenureDays = selectedPlan
+      ? selectedPlan.tenureDays
+      : Math.max(1, Math.round(Number.parseFloat(tenureDaysStr) || 1));
+    const totalRepayable = selectedPlan
+      ? selectedPlan.totalRepayable
+      : Math.max(0, Number.parseFloat(totalStr) || 0);
 
-    let totalRepayable = principal;
-    let dailyInstallment = 0;
-
-    if (calcMode === 'daily') {
-      dailyInstallment = Math.max(0, Number.parseFloat(dailyStr) || 0);
-      totalRepayable = round2(dailyInstallment * tenureDays);
-    } else if (calcMode === 'total') {
-      totalRepayable = Math.max(0, Number.parseFloat(totalStr) || 0);
-      dailyInstallment = tenureDays > 0 ? round2(totalRepayable / tenureDays) : 0;
-    } else {
-      const rate = Math.max(0, Number.parseFloat(rateStr) || 0);
-      totalRepayable = round2(principal * (1 + rate / 100));
-      dailyInstallment = tenureDays > 0 ? round2(totalRepayable / tenureDays) : 0;
-    }
-
+    const dailyInstallment = tenureDays > 0 ? round2(totalRepayable / tenureDays) : 0;
     const interest = round2(Math.max(0, totalRepayable - principal));
     const flatRate = principal > 0 ? (interest / principal) * 100 : 0;
     const monthlyRate = flatRate / Math.max(tenureDays / 30, 1 / 30);
@@ -170,35 +249,38 @@ export function LoanFormModal({
       principalPerDay,
       interestPerDay,
     };
-  }, [principalStr, tenureDaysStr, calcMode, dailyStr, totalStr, rateStr, startDate]);
+  }, [selectedPlan, principalStr, tenureDaysStr, totalStr, startDate]);
 
-  function addKeyword(raw: string) {
-    const cleaned = raw.trim().replace(/,$/, '');
-    if (!cleaned || keywords.length >= 30) return;
-    if (keywords.some((k) => k.toLowerCase() === cleaned.toLowerCase())) {
-      setKeywordInput('');
-      return;
-    }
-    setKeywords((prev) => [...prev, cleaned.slice(0, 120)]);
-    setKeywordInput('');
-  }
-
-  function handleKeywordKeyDown(e: KeyboardEvent<HTMLInputElement>) {
-    if (e.key === 'Enter' || e.key === ',') {
-      e.preventDefault();
-      addKeyword(keywordInput);
+  function handlePlanChange(planId: string) {
+    setSelectedPlanId(planId);
+    setError('');
+    if (planId === 'custom') return;
+    const plan = LOAN_PLANS.find((p) => p.id === planId);
+    if (plan) {
+      setPrincipalStr(String(plan.principal));
+      setTenureDaysStr(String(plan.tenureDays));
+      setTotalStr(String(plan.totalRepayable));
+      setTotalTouched(true);
     }
   }
 
-  function handleApplyFirstSms() {
+  function handlePrincipalChange(nextRaw: string) {
+    setPrincipalStr(nextRaw);
+    setError('');
+    if (!totalTouched) {
+      const val = Number.parseFloat(nextRaw);
+      const suggestion = suggestPlanForPrincipal(val);
+      if (suggestion) {
+        setTenureDaysStr(String(suggestion.tenureDays));
+        setTotalStr(String(suggestion.totalRepayable));
+      } else if (!nextRaw.trim()) {
+        setTotalStr('');
+      }
+    }
+  }
+
+  function handleApplyFirstSmsDate() {
     if (!parsedFirstSms) return;
-    if (parsedFirstSms.keys.length > 0) {
-      setKeywords((prev) => mergeKeywords(prev, parsedFirstSms.keys));
-    }
-    if (!isEditing && parsedFirstSms.amount && parsedFirstSms.amount > 0) {
-      setCalcMode('daily');
-      setDailyStr(String(parsedFirstSms.amount));
-    }
     if (!isEditing && parsedFirstSms.dateFound) {
       setStartDate(parsedFirstSms.date);
     }
@@ -227,11 +309,8 @@ export function LoanFormModal({
       return;
     }
 
-    // Merge manual keywords + typed input + auto-learned keys from 1st installment SMS
-    let finalKeywords = mergeKeywords(
-      keywords,
-      keywordInput.trim() ? [keywordInput.trim()] : [],
-    );
+    // Auto-merge prefill keywords + learned keys from the selected/pasted 1st installment SMS.
+    let finalKeywords = mergeKeywords(keywords, []);
     if (parsedFirstSms && parsedFirstSms.keys.length > 0) {
       finalKeywords = mergeKeywords(finalKeywords, parsedFirstSms.keys);
     }
@@ -246,7 +325,7 @@ export function LoanFormModal({
     const nowISO = new Date().toISOString();
     const payments: PaymentEntry[] = [...(existingLoan?.payments ?? [])];
 
-    // Optionally record the pasted 1st installment SMS payment right away (duplicate-safe!)
+    // Optionally record the selected/pasted 1st installment SMS payment right away (duplicate-safe).
     if (
       parsedFirstSms &&
       recordFirstSmsPayment &&
@@ -304,6 +383,9 @@ export function LoanFormModal({
     onClose();
   }
 
+  const under50kPlans = LOAN_PLANS.filter((p) => p.group === 'under50k');
+  const highPlans = LOAN_PLANS.filter((p) => p.group === '50kplus');
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-ink/35 p-3 backdrop-blur-[2px] sm:p-5"
@@ -322,7 +404,7 @@ export function LoanFormModal({
               {isEditing ? 'Edit Loan' : 'Add New Micro-Loan'}
             </h2>
             <p className="text-xs text-ink-muted">
-              Paste the 1st installment SMS to auto-learn sender keys for future payments.
+              Choose a predefined plan or enter custom loan terms.
             </p>
           </div>
           <button
@@ -368,155 +450,86 @@ export function LoanFormModal({
             </div>
           </div>
 
-          {/* 1st Installment SMS Auto-Learn Box */}
-          <div className="rounded-2xl border border-jade/25 bg-jade-soft/30 p-3.5 space-y-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <label className="inline-flex items-center gap-1.5 text-xs font-bold text-ink">
-                <MessageSquareText className="h-3.5 w-3.5 text-jade" />
-                1st Installment SMS (Optional — Auto-learns payment keys)
-              </label>
-              {parsedFirstSms && !isEditing && (
-                <button
-                  type="button"
-                  onClick={handleApplyFirstSms}
-                  className="inline-flex items-center gap-1 rounded-lg bg-jade px-2.5 py-1 text-[10px] font-semibold text-white transition hover:bg-jade-hover"
-                >
-                  <Sparkles className="h-3 w-3" /> Apply Amount &amp; Date
-                </button>
-              )}
-            </div>
-            <textarea
-              rows={2}
-              value={firstSmsText}
-              onChange={(e) => setFirstSmsText(e.target.value)}
-              placeholder="Paste the bank credit SMS of the first installment here — Pebble extracts the UPI ID, sender name & phone so all future messages auto-match this loan."
-              className="w-full resize-none rounded-xl border border-border-subtle bg-surface p-2.5 font-mono text-[11px] leading-relaxed text-ink outline-none focus:border-jade focus:ring-2 focus:ring-jade/15"
-            />
-            {parsedFirstSms && (
-              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {parsedFirstSms.keys.length > 0 ? (
-                    <>
-                      <span className="font-semibold text-jade">Learned keys:</span>
-                      {parsedFirstSms.keys.map((k) => (
-                        <span
-                          key={k}
-                          className="rounded-md bg-surface px-1.5 py-0.5 font-mono text-[10px] font-medium text-ink shadow-2xs"
-                        >
-                          {k}
-                        </span>
-                      ))}
-                    </>
-                  ) : (
-                    <span className="text-ink-muted">
-                      No clear sender/UPI ID found — you can add keywords below.
-                    </span>
-                  )}
-                </div>
-                {parsedFirstSms.amount && parsedFirstSms.direction !== 'debit' && (
-                  <label className="inline-flex items-center gap-1.5 font-medium text-ink cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={recordFirstSmsPayment}
-                      onChange={(e) => setRecordFirstSmsPayment(e.target.checked)}
-                      className="rounded accent-jade"
-                    />
-                    Log {formatCurrency(parsedFirstSms.amount, currencySymbol)} ({parsedFirstSms.date})
-                  </label>
-                )}
-              </div>
-            )}
-          </div>
-
-          {/* Loan Calculator Section */}
+          {/* Loan Plan & Calculator */}
           <div className="rounded-2xl border border-border-subtle bg-canvas/65 p-4 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-ink">
                 <Calculator className="h-3.5 w-3.5 text-jade" />
-                Loan Calculator
+                Loan Plan
               </div>
-
-              <div className="flex rounded-lg bg-surface-muted p-0.5 text-[11px] font-semibold">
-                {(
-                  [
-                    ['daily', 'By Daily Amt'],
-                    ['total', 'By Total'],
-                    ['rate', 'By Int. Rate %'],
-                  ] as const
-                ).map(([mode, label]) => (
-                  <button
-                    key={mode}
-                    type="button"
-                    onClick={() => {
-                      if (mode === 'daily') setDailyStr(String(preview.dailyInstallment || 0));
-                      if (mode === 'total') setTotalStr(String(preview.totalRepayable || 0));
-                      if (mode === 'rate') setRateStr(String(round2(preview.flatRate)));
-                      setCalcMode(mode);
-                    }}
-                    className={`rounded-md px-2.5 py-1 transition ${
-                      calcMode === mode
-                        ? 'bg-surface text-ink shadow-xs'
-                        : 'text-ink-secondary hover:text-ink'
-                    }`}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
+              <select
+                value={selectedPlanId}
+                onChange={(e) => handlePlanChange(e.target.value)}
+                aria-label="Loan plan"
+                className="w-full sm:w-auto rounded-xl border border-border-strong bg-surface px-3 py-1.5 text-xs font-semibold text-ink outline-none focus:border-jade focus:ring-2 focus:ring-jade/15"
+              >
+                <option value="custom">Custom</option>
+                <optgroup label="Under ₹50,000 (10% · 60 days)">
+                  {under50kPlans.map((plan) => (
+                    <option key={plan.id} value={plan.id}>
+                      {plan.label}
+                    </option>
+                  ))}
+                </optgroup>
+                <optgroup label="₹50,000 & above">
+                  {highPlans.map((plan) => (
+                    <option key={plan.id} value={plan.id}>
+                      {plan.label}
+                    </option>
+                  ))}
+                </optgroup>
+              </select>
             </div>
 
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-              <div>
-                <label className="block text-xs font-semibold text-ink-secondary">
-                  Principal ({currencySymbol}) *
-                </label>
-                <input
-                  type="number"
-                  step="any"
-                  min="1"
-                  required
-                  value={principalStr}
-                  onChange={(e) => {
-                    setPrincipalStr(e.target.value);
-                    setError('');
-                  }}
-                  className="mt-1 w-full rounded-xl border border-border-subtle bg-surface px-3 py-2 text-sm font-semibold text-ink tabular-nums outline-none transition focus:border-jade focus:ring-2 focus:ring-jade/15"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-ink-secondary">
-                  Tenure (Days) *
-                </label>
-                <input
-                  type="number"
-                  min="1"
-                  max="3650"
-                  required
-                  value={tenureDaysStr}
-                  onChange={(e) => setTenureDaysStr(e.target.value)}
-                  className="mt-1 w-full rounded-xl border border-border-subtle bg-surface px-3 py-2 text-sm font-semibold text-ink tabular-nums outline-none transition focus:border-jade focus:ring-2 focus:ring-jade/15"
-                />
-              </div>
-
-              {calcMode === 'daily' && (
+            {selectedPlanId === 'custom' && (
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                 <div>
                   <label className="block text-xs font-semibold text-ink-secondary">
-                    Daily Installment ({currencySymbol}) *
+                    Principal ({currencySymbol}) *
                   </label>
                   <input
                     type="number"
                     step="any"
                     min="1"
                     required
-                    value={dailyStr}
-                    onChange={(e) => setDailyStr(e.target.value)}
-                    className="mt-1 w-full rounded-xl border border-jade/40 bg-surface px-3 py-2 text-sm font-semibold text-jade tabular-nums outline-none transition focus:border-jade focus:ring-2 focus:ring-jade/15"
+                    value={principalStr}
+                    onChange={(e) => handlePrincipalChange(e.target.value)}
+                    placeholder="e.g. 20000"
+                    className="mt-1 w-full rounded-xl border border-border-subtle bg-surface px-3 py-2 text-sm font-semibold text-ink tabular-nums outline-none transition focus:border-jade focus:ring-2 focus:ring-jade/15"
                   />
                 </div>
-              )}
 
-              {calcMode === 'total' && (
+                <div>
+                  <label className="block text-xs font-semibold text-ink-secondary">
+                    Tenure (Days) *
+                  </label>
+                  <input
+                    type="number"
+                    min="1"
+                    max="3650"
+                    required
+                    value={tenureDaysStr}
+                    onChange={(e) => setTenureDaysStr(e.target.value)}
+                    className="mt-1 w-full rounded-xl border border-border-subtle bg-surface px-3 py-2 text-sm font-semibold text-ink tabular-nums outline-none transition focus:border-jade focus:ring-2 focus:ring-jade/15"
+                  />
+                  <div className="mt-1.5 flex flex-wrap gap-1">
+                    {TENURE_PRESETS.map((days) => (
+                      <button
+                        key={days}
+                        type="button"
+                        onClick={() => setTenureDaysStr(String(days))}
+                        className={`rounded-md px-1.5 py-0.5 text-[10px] font-semibold transition ${
+                          Number(tenureDaysStr) === days
+                            ? 'bg-ink text-white'
+                            : 'border border-border-subtle bg-surface text-ink-secondary hover:border-border-strong hover:text-ink'
+                        }`}
+                      >
+                        {days}d
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
                 <div>
                   <label className="block text-xs font-semibold text-ink-secondary">
                     Total Repayable ({currencySymbol}) *
@@ -527,50 +540,31 @@ export function LoanFormModal({
                     min="1"
                     required
                     value={totalStr}
-                    onChange={(e) => setTotalStr(e.target.value)}
+                    onChange={(e) => {
+                      setTotalTouched(true);
+                      setTotalStr(e.target.value);
+                      setError('');
+                    }}
+                    placeholder="e.g. 22000"
                     className="mt-1 w-full rounded-xl border border-jade/40 bg-surface px-3 py-2 text-sm font-semibold text-jade tabular-nums outline-none transition focus:border-jade focus:ring-2 focus:ring-jade/15"
                   />
                 </div>
-              )}
+              </div>
+            )}
 
-              {calcMode === 'rate' && (
-                <div>
-                  <label className="block text-xs font-semibold text-ink-secondary">
-                    Flat Interest Rate (%) *
-                  </label>
-                  <input
-                    type="number"
-                    step="any"
-                    min="0"
-                    required
-                    value={rateStr}
-                    onChange={(e) => setRateStr(e.target.value)}
-                    className="mt-1 w-full rounded-xl border border-jade/40 bg-surface px-3 py-2 text-sm font-semibold text-jade tabular-nums outline-none transition focus:border-jade focus:ring-2 focus:ring-jade/15"
-                  />
-                </div>
-              )}
-            </div>
-
-            <div className="flex flex-wrap gap-1.5">
-              {TENURE_PRESETS.map((preset) => (
-                <button
-                  key={preset.days}
-                  type="button"
-                  onClick={() => setTenureDaysStr(String(preset.days))}
-                  className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold transition ${
-                    Number(tenureDaysStr) === preset.days
-                      ? 'bg-ink text-white'
-                      : 'border border-border-subtle bg-surface text-ink-secondary hover:border-border-strong hover:text-ink'
-                  }`}
-                >
-                  {preset.label}
-                </button>
-              ))}
-            </div>
-
+            {/* Auto-populated summary (always shown for predefined plans and live for Custom) */}
             <div className="grid grid-cols-2 gap-2.5 rounded-xl border border-border-subtle bg-surface p-3 sm:grid-cols-4 tabular-nums">
+              {selectedPlan && (
+                <div>
+                  <div className="text-[10px] font-semibold uppercase text-ink-muted">Principal</div>
+                  <div className="mt-0.5 text-sm font-bold text-ink">
+                    {formatCurrency(preview.principal, currencySymbol)}
+                  </div>
+                  <div className="text-[10px] text-ink-muted">{preview.tenureDays} days</div>
+                </div>
+              )}
               <div>
-                <div className="text-[10px] font-semibold uppercase text-ink-muted">Total</div>
+                <div className="text-[10px] font-semibold uppercase text-ink-muted">Total Repayable</div>
                 <div className="mt-0.5 text-sm font-bold text-ink">
                   {formatCurrency(preview.totalRepayable, currencySymbol)}
                 </div>
@@ -582,23 +576,24 @@ export function LoanFormModal({
                 </div>
               </div>
               <div>
-                <div className="text-[10px] font-semibold uppercase text-ink-muted">Daily Split</div>
-                <div className="mt-0.5 text-sm font-bold text-ink">
-                  {formatCurrency(preview.dailyInstallment, currencySymbol)}
-                </div>
-                <div className="text-[10px] text-ink-muted">
-                  P {formatCurrency(preview.principalPerDay, currencySymbol)} · I{' '}
-                  {formatCurrency(preview.interestPerDay, currencySymbol)}
-                </div>
-              </div>
-              <div>
-                <div className="text-[10px] font-semibold uppercase text-ink-muted">Rate</div>
+                <div className="text-[10px] font-semibold uppercase text-ink-muted">Interest Rate</div>
                 <div className="mt-0.5 text-sm font-bold text-ink">
                   {formatPercent(preview.flatRate)} flat
                 </div>
                 <div className="text-[10px] text-ink-muted">
-                  {formatPercent(preview.monthlyRate)}/mo · {formatPercent(preview.annualizedRate)}{' '}
-                  p.a.
+                  {formatPercent(preview.monthlyRate)}/mo
+                </div>
+              </div>
+              <div className={selectedPlan ? 'col-span-2 sm:col-span-4 border-t border-border-subtle/70 pt-2 flex items-center justify-between' : ''}>
+                <div className="text-[10px] font-semibold uppercase text-ink-muted">Daily Installment</div>
+                <div className="text-right">
+                  <span className="mt-0.5 text-sm font-bold text-ink">
+                    {formatCurrency(preview.dailyInstallment, currencySymbol)}
+                  </span>
+                  <span className="ml-1.5 text-[10px] text-ink-muted">
+                    (P {formatCurrency(preview.principalPerDay, currencySymbol)} · I{' '}
+                    {formatCurrency(preview.interestPerDay, currencySymbol)})
+                  </span>
                 </div>
               </div>
             </div>
@@ -685,7 +680,7 @@ export function LoanFormModal({
             </select>
           </div>
 
-          {/* Phone & SMS Match Keywords */}
+          {/* Phone & 1st Installment SMS Dropdown (replaces visible auto-match keywords) */}
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
               <label className="block text-xs font-semibold text-ink-secondary">
@@ -701,49 +696,94 @@ export function LoanFormModal({
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-ink-secondary">
-                SMS Auto-Match Keywords (UPI ID / Sender)
+              <label className="flex items-center gap-1.5 text-xs font-semibold text-ink-secondary">
+                <MessageSquareText className="h-3.5 w-3.5 text-jade" />
+                1st Installment SMS (optional)
               </label>
-              <div className="mt-1 flex gap-1.5">
-                <input
-                  type="text"
-                  value={keywordInput}
-                  onChange={(e) => setKeywordInput(e.target.value)}
-                  onKeyDown={handleKeywordKeyDown}
-                  placeholder="e.g. rajesh@okicici"
-                  className="flex-1 rounded-xl border border-border-subtle bg-surface px-3 py-2 font-mono text-xs text-ink outline-none focus:border-jade focus:ring-2 focus:ring-jade/15"
+              <select
+                value={smsChoice}
+                onChange={(e) => setSmsChoice(e.target.value)}
+                className="mt-1 w-full rounded-xl border border-border-subtle bg-surface px-3 py-2 text-xs font-medium text-ink outline-none focus:border-jade focus:ring-2 focus:ring-jade/15"
+              >
+                <option value="">
+                  {loadingAlerts ? 'Loading recent credit SMS...' : '— None (skip) —'}
+                </option>
+                {prefill?.rawSms && (
+                  <option value="prefill">
+                    Selected transaction{prefill.dailyInstallment ? ` (${formatCurrency(prefill.dailyInstallment, currencySymbol)})` : ''}
+                  </option>
+                )}
+                {recentAlerts.map((alert, idx) => {
+                  const amtText = alert.amount ? formatCurrency(alert.amount, currencySymbol) : '';
+                  const who = alert.senderHint || alert.vpaHint || (alert.senderAddress === 'slice' ? 'slice' : 'Credit');
+                  const tag = alert.senderAddress === 'slice' ? ' [slice]' : '';
+                  return (
+                    <option key={`${alert.timestampMs}_${idx}`} value={`alert:${idx}`}>
+                      {amtText} · {formatDisplayDate(alert.date, { omitYear: true })} · {who}{tag}
+                    </option>
+                  );
+                })}
+                <option value="manual">Enter manually / Paste SMS...</option>
+              </select>
+            </div>
+          </div>
+
+          {(smsChoice === 'manual' || parsedFirstSms) && (
+            <div className="rounded-2xl border border-jade/25 bg-jade-soft/30 p-3.5 space-y-2.5">
+              {smsChoice === 'manual' && (
+                <textarea
+                  rows={2}
+                  value={manualSmsText}
+                  onChange={(e) => setManualSmsText(e.target.value)}
+                  placeholder="Paste the bank credit SMS of the first installment here — Pebble auto-learns the sender & UPI ID."
+                  className="w-full resize-none rounded-xl border border-border-subtle bg-surface p-2.5 font-mono text-[11px] leading-relaxed text-ink outline-none focus:border-jade focus:ring-2 focus:ring-jade/15"
                 />
-                <button
-                  type="button"
-                  onClick={() => addKeyword(keywordInput)}
-                  className="inline-flex items-center justify-center rounded-xl border border-border-strong bg-surface-muted px-2.5 text-ink transition hover:bg-jade-soft hover:text-jade"
-                  aria-label="Add keyword"
-                >
-                  <Plus className="h-4 w-4" />
-                </button>
-              </div>
-              {keywords.length > 0 && (
-                <div className="mt-2 flex flex-wrap gap-1">
-                  {keywords.map((kw) => (
-                    <span
-                      key={kw}
-                      className="inline-flex items-center gap-1 rounded-md bg-jade-soft px-2 py-0.5 font-mono text-[10px] font-medium text-jade"
-                    >
-                      {kw}
+              )}
+              {parsedFirstSms && (
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {parsedFirstSms.keys.length > 0 ? (
+                      <>
+                        <span className="font-semibold text-jade">Will match:</span>
+                        {parsedFirstSms.keys.map((k) => (
+                          <span
+                            key={k}
+                            className="rounded-md bg-surface px-1.5 py-0.5 font-mono text-[10px] font-medium text-ink shadow-2xs"
+                          >
+                            {k}
+                          </span>
+                        ))}
+                      </>
+                    ) : (
+                      <span className="text-ink-muted">No clear sender/UPI ID found.</span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {!isEditing && parsedFirstSms.dateFound && parsedFirstSms.date !== startDate && (
                       <button
                         type="button"
-                        onClick={() => setKeywords((prev) => prev.filter((item) => item !== kw))}
-                        className="hover:text-rose-accent"
-                        aria-label={`Remove ${kw}`}
+                        onClick={handleApplyFirstSmsDate}
+                        className="inline-flex items-center gap-1 rounded-lg bg-jade px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-jade-hover"
                       >
-                        <X className="h-2.5 w-2.5" />
+                        <Sparkles className="h-2.5 w-2.5" /> Use {parsedFirstSms.date}
                       </button>
-                    </span>
-                  ))}
+                    )}
+                    {parsedFirstSms.amount && parsedFirstSms.direction !== 'debit' && (
+                      <label className="inline-flex items-center gap-1.5 font-medium text-ink cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={recordFirstSmsPayment}
+                          onChange={(e) => setRecordFirstSmsPayment(e.target.checked)}
+                          className="rounded accent-jade"
+                        />
+                        Log {formatCurrency(parsedFirstSms.amount, currencySymbol)} ({parsedFirstSms.date})
+                      </label>
+                    )}
+                  </div>
                 </div>
               )}
             </div>
-          </div>
+          )}
 
           <div>
             <label className="block text-xs font-semibold text-ink-secondary">

@@ -1,14 +1,17 @@
 package com.pebble.loans.sms
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
+import androidx.core.content.ContextCompat
 import com.pebble.loans.data.ActivityLogStore
 import com.pebble.loans.data.AutoLogResult
 import com.pebble.loans.data.FirestoreSync
+import kotlin.math.abs
 
 /**
  * Shared background alert processor used by both SmsReceiver and SliceNotificationListener.
- * Runs the existing parser, duplicate check (same loan/date/amount or ref), Firestore write,
- * activity log, and confirmation notification.
+ * Prioritizes SMS over slice notifications and avoids duplicate unmatched alerts.
  */
 object AlertProcessor {
 
@@ -19,7 +22,7 @@ object AlertProcessor {
         timestampMs: Long,
         sourceTag: String = "SMS",
     ) {
-        when (val result = FirestoreSync.processIncomingSms(body, sender, timestampMs)) {
+        when (val result = FirestoreSync.processIncomingSms(body, sender, timestampMs, sourceTag)) {
             is AutoLogResult.Logged -> {
                 val amtText = formatAmt(result.amount)
                 val suffix = if (result.splitCount > 1) " (split ×${result.splitCount})" else ""
@@ -38,6 +41,13 @@ object AlertProcessor {
             }
 
             is AutoLogResult.Unmatched -> {
+                if (sourceTag.equals("slice", ignoreCase = true) && hasMatchingCreditSmsInInbox(context, result)) {
+                    ActivityLogStore.append(
+                        context,
+                        "Skipped slice ${formatAmt(result.amount)} (SMS present)",
+                    )
+                    return
+                }
                 val amtText = formatAmt(result.amount)
                 ActivityLogStore.append(
                     context,
@@ -58,6 +68,30 @@ object AlertProcessor {
             }
 
             AutoLogResult.Ignored, AutoLogResult.NotSignedIn -> Unit
+        }
+    }
+
+    private suspend fun hasMatchingCreditSmsInInbox(
+        context: Context,
+        unmatched: AutoLogResult.Unmatched,
+    ): Boolean {
+        val readOk = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_SMS) ==
+            PackageManager.PERMISSION_GRANTED
+        if (!readOk) return false
+        return try {
+            val globalCutoff = FirestoreSync.fetchGlobalCutoffTime()
+            val smsItems = SmsInboxScanner.scanLast3Days(context, emptyList(), globalCutoff)
+            smsItems.any { sms ->
+                val smsAmt = sms.amount ?: return@any false
+                sms.date == unmatched.date && abs(smsAmt - unmatched.amount) < 0.01 && (
+                    (unmatched.ref.length >= 6 && sms.ref.equals(unmatched.ref, ignoreCase = true)) ||
+                        (unmatched.vpaHint.isNotBlank() && sms.vpaHint.equals(unmatched.vpaHint, ignoreCase = true)) ||
+                        (unmatched.senderHint.isNotBlank() && sms.senderHint.contains(unmatched.senderHint, ignoreCase = true)) ||
+                        (sms.senderHint.isNotBlank() && unmatched.senderHint.contains(sms.senderHint, ignoreCase = true))
+                    )
+            }
+        } catch (_: Exception) {
+            false
         }
     }
 

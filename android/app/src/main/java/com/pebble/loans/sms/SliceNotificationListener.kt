@@ -10,6 +10,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -58,6 +59,8 @@ class SliceNotificationListener : NotificationListenerService() {
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         if (sbn == null) return
         serviceScope.launch {
+            // Give carrier SMS a short head start so SMS is always prioritized over slice.
+            delay(LIVE_SMS_GRACE_MS)
             handleNotification(sbn)
         }
     }
@@ -160,6 +163,7 @@ class SliceNotificationListener : NotificationListenerService() {
     companion object {
         private const val SEEN_PREFS = "pebble_slice_notif_seen"
         private const val SEEN_TTL_MS = 7L * 24L * 60L * 60L * 1000L
+        private const val LIVE_SMS_GRACE_MS = 10_000L
 
         @Volatile
         var instance: SliceNotificationListener? = null

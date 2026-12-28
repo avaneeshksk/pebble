@@ -31,6 +31,7 @@ interface SmsImportModalProps {
   forcedLoanId?: string | null;
   onClose: () => void;
   onRequestNewLoanForExtra: (loan: Loan, extraAmount: number, date: string) => void;
+  onRequestNewLoanFromSms?: (candidate: ParsedSmsCandidate) => void;
   onCommitPayments: (
     updates: Array<{
       loanId: string;
@@ -52,6 +53,7 @@ export function SmsImportModal({
   forcedLoanId = null,
   onClose,
   onRequestNewLoanForExtra,
+  onRequestNewLoanFromSms,
   onCommitPayments,
 }: SmsImportModalProps) {
   const isNative = isAndroidNativeApp();
@@ -551,6 +553,13 @@ export function SmsImportModal({
                             <select
                               value={item.matchedLoanId ?? ''}
                               onChange={(e) => {
+                                if (e.target.value === '__new_loan__') {
+                                  if (onRequestNewLoanFromSms) {
+                                    onClose();
+                                    onRequestNewLoanFromSms(item);
+                                  }
+                                  return;
+                                }
                                 const loanId = e.target.value || null;
                                 updateCandidate(item.id, {
                                   matchedLoanId: loanId,
@@ -560,6 +569,9 @@ export function SmsImportModal({
                               className="rounded-lg border border-border-subtle bg-surface px-2 py-1.5 text-xs font-medium text-ink outline-none focus:border-jade sm:col-span-5"
                             >
                               <option value="">— Select loan —</option>
+                              {onRequestNewLoanFromSms && !isDebit && (
+                                <option value="__new_loan__">+ New Loan</option>
+                              )}
                               {activeLoans.map((loan) => (
                                 <option key={loan.id} value={loan.id}>
                                   {loan.borrowerName} (

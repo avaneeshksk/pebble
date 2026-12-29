@@ -167,10 +167,9 @@ export function CapitalPoolView({
               setEditingSource(null);
               setSourceModalOpen(true);
             }}
-            className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg bg-jade px-2.5 text-[11px] font-semibold text-white shadow-xs hover:bg-jade-hover active:scale-[0.98]"
+            className="inline-flex items-center gap-1 rounded-md border border-border-subtle bg-surface px-2 py-0.5 text-[10px] font-semibold text-ink-secondary hover:border-jade hover:text-jade"
           >
-            <Plus className="h-3 w-3" />
-            <span>Capital</span>
+            <Plus className="h-2.5 w-2.5" /> Capital
           </button>
         </div>
 

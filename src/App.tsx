@@ -1317,7 +1317,7 @@ export function App() {
                 </button>
                 <div className="min-w-0 leading-tight">
                   <h1 className="truncate text-sm font-extrabold tracking-tight text-ink sm:text-base">
-                    Cash Flow
+                    Total Collections
                   </h1>
                   <p className="truncate text-[10px] text-ink-muted tabular-nums">
                     Till {formatDisplayDate(cashFlowEndDate, { omitYear: true })}
@@ -1328,12 +1328,14 @@ export function App() {
               <button
                 type="button"
                 onClick={() => setShowConvertCashModal(true)}
-                className="inline-flex shrink-0 items-center gap-1 rounded-md border border-border-subtle bg-surface px-2 py-0.5 text-[10px] font-semibold text-ink-secondary transition hover:border-jade hover:text-jade tabular-nums"
+                className="inline-flex h-8 shrink-0 items-center gap-1 rounded-xl bg-jade px-2.5 text-xs font-semibold text-white shadow-xs hover:bg-jade-hover active:scale-[0.98] tabular-nums"
               >
-                <ArrowRightLeft className="h-2.5 w-2.5" />
-                {unconvertedCash.count > 0
-                  ? `Convert Cash · ${formatCurrency(unconvertedCash.total, preferences.currencySymbol)}`
-                  : 'Convert Cash'}
+                <ArrowRightLeft className="h-3.5 w-3.5" />
+                <span>
+                  {unconvertedCash.count > 0
+                    ? `Convert Cash · ${formatCurrency(unconvertedCash.total, preferences.currencySymbol)}`
+                    : 'Convert Cash'}
+                </span>
               </button>
             </>
           ) : (

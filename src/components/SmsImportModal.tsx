@@ -18,8 +18,20 @@ import {
 import { parseSmsBatch } from '../lib/smsParser';
 
 type SmsDateWindow = 'today' | 'all';
+type AlertOrigin = 'SMS' | 'APP';
 
 const SCAN_FROM_STORAGE_KEY = 'pebble_sms_scan_from';
+
+const SLICE_SENDER_RE = /(?:slice|nesfb|slcbnk)/i;
+const SLICE_BODY_RE =
+  /(?:to|in|your)\s+(?:your\s+)?slice\b|slice\s+(?:savings|bank|a\/c|acct|account|small\s+finance)|\bnesfb\b/i;
+
+function isSliceSourceItem(it: NativeSmsItem): boolean {
+  if ((it.senderAddress || '').trim().toLowerCase() === 'slice') return true;
+  if (SLICE_SENDER_RE.test(it.senderAddress || '')) return true;
+  if (SLICE_BODY_RE.test(it.rawMessage || '')) return true;
+  return false;
+}
 
 function readSavedScanFrom(): string {
   try {
@@ -83,6 +95,7 @@ export function SmsImportModal({
 
   const [rawText, setRawText] = useState(initialText);
   const [candidates, setCandidates] = useState<ParsedSmsCandidate[]>([]);
+  const [alertOrigins, setAlertOrigins] = useState<Record<string, AlertOrigin>>({});
   const [dateWindow, setDateWindow] = useState<SmsDateWindow>('all');
   const [scanFromDate, setScanFromDate] = useState<string>(() => readSavedScanFrom());
   const initialScanFromRef = useRef(scanFromDate);
@@ -117,8 +130,10 @@ export function SmsImportModal({
       setScanning(false);
       setScanError('');
       try {
-        const items = JSON.parse(itemsJson) as NativeSmsItem[];
-        const converted: ParsedSmsCandidate[] = items.map((it) => {
+        const rawItems = JSON.parse(itemsJson) as NativeSmsItem[];
+        const sliceItems = rawItems.filter(isSliceSourceItem);
+        const origins: Record<string, AlertOrigin> = {};
+        const converted: ParsedSmsCandidate[] = sliceItems.map((it) => {
           const confidence =
             it.confidence === 'high' || it.confidence === 'medium' || it.confidence === 'low'
               ? it.confidence
@@ -126,13 +141,11 @@ export function SmsImportModal({
           const direction =
             it.direction === 'credit' || it.direction === 'debit' ? it.direction : 'unknown';
           const matchedLoanId = forcedLoanId || it.matchedLoanId;
-          const senderLower = (it.senderAddress || '').toLowerCase();
-          const isSlice =
-            senderLower.includes('slice') ||
-            senderLower.includes('nesfb') ||
-            /\bslice\b/i.test(it.rawMessage);
+          const isAppNotif = (it.senderAddress || '').trim().toLowerCase() === 'slice';
+          const id = generateId('nsms');
+          origins[id] = isAppNotif ? 'APP' : 'SMS';
           return {
-            id: generateId('nsms'),
+            id,
             rawMessage: it.rawMessage,
             direction,
             amount: it.amount,
@@ -144,19 +157,16 @@ export function SmsImportModal({
             extractedKeys: it.extractedKeys || [],
             matchedLoanId,
             matchConfidence: forcedLoanId ? 'high' : confidence,
-            matchReason: forcedLoanId
-              ? 'Selected'
-              : isSlice
-                ? 'slice'
-                : it.reason,
+            matchReason: forcedLoanId ? 'Selected' : isAppNotif ? 'APP' : it.reason,
             isDuplicate: it.isDuplicate,
             duplicateReason: it.isDuplicate ? 'Logged' : '',
             selected: !it.isDuplicate && Boolean(matchedLoanId && it.amount && direction !== 'debit'),
           };
         });
+        setAlertOrigins(origins);
         setCandidates(converted);
         if (converted.length === 0) {
-          setScanError('No credit SMS or slice alerts found.');
+          setScanError('No slice SMS or app alerts found.');
         }
       } catch {
         setScanError('Could not read scanned alerts.');
@@ -185,9 +195,13 @@ export function SmsImportModal({
   // Parse pasted text (when user manually pastes messages)
   useEffect(() => {
     if (!rawText.trim()) {
-      if (!isNative) setCandidates([]);
+      if (!isNative) {
+        setCandidates([]);
+        setAlertOrigins({});
+      }
       return;
     }
+    setAlertOrigins({});
     setCandidates(
       parseSmsBatch(rawText, loans, { forcedLoanId, todayISO, globalCutoffTime }),
     );
@@ -250,7 +264,7 @@ export function SmsImportModal({
     }> = [];
 
     for (const item of readyItems) {
-      const tag = item.matchReason === 'slice' ? 'slice' : 'UPI';
+      const tag = alertOrigins[item.id] === 'APP' ? 'slice' : 'UPI';
       if (item.allocations && item.allocations.length >= 2) {
         const pendingAllocs = item.allocations.filter((a) => !a.isDuplicate);
         for (const alloc of pendingAllocs) {
@@ -567,8 +581,7 @@ export function SmsImportModal({
             <ul className="divide-y divide-border-subtle overflow-hidden rounded-xl border border-border-subtle bg-surface">
               {visibleCandidates.map((item) => {
                 const isDebit = item.direction === 'debit';
-                const isSlice =
-                  item.matchReason === 'slice' || /\bslice\b/i.test(item.rawMessage);
+                const origin: AlertOrigin = alertOrigins[item.id] ?? 'SMS';
                 return (
                   <li
                     key={item.id}
@@ -622,11 +635,15 @@ export function SmsImportModal({
                           </div>
 
                           <div className="flex shrink-0 items-center gap-1">
-                            {isSlice && (
-                              <span className="rounded-full bg-indigo-soft px-1.5 py-0.5 text-[9px] font-semibold text-indigo-accent">
-                                slice
-                              </span>
-                            )}
+                            <span
+                              className={`rounded-full px-1.5 py-0.5 text-[9px] font-bold ${
+                                origin === 'APP'
+                                  ? 'bg-indigo-soft text-indigo-accent'
+                                  : 'bg-surface-muted text-ink-secondary'
+                              }`}
+                            >
+                              {origin}
+                            </span>
                             {item.isDuplicate ? (
                               <span className="rounded-full bg-amber-soft px-1.5 py-0.5 text-[9px] font-semibold text-amber-accent">
                                 Logged

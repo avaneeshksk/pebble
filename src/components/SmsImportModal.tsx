@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BatteryCharging,
   Check,
@@ -7,7 +7,7 @@ import {
   X,
 } from 'lucide-react';
 import { Loan, ParsedSmsCandidate } from '../types';
-import { addDays, getTodayISO } from '../lib/date';
+import { getTodayISO } from '../lib/date';
 import { computeLoanMetrics, formatCurrency, generateId } from '../lib/loanMath';
 import {
   NativeAutoSyncState,
@@ -17,7 +17,27 @@ import {
 } from '../lib/nativeBridge';
 import { parseSmsBatch } from '../lib/smsParser';
 
-type SmsDateWindow = 'all' | 'last3' | 'today';
+type SmsDateWindow = 'today' | 'all';
+
+const SCAN_FROM_STORAGE_KEY = 'pebble_sms_scan_from';
+
+function readSavedScanFrom(): string {
+  try {
+    const raw = localStorage.getItem(SCAN_FROM_STORAGE_KEY) || '';
+    return /^\d{4}-\d{2}-\d{2}$/.test(raw) ? raw : '';
+  } catch {
+    return '';
+  }
+}
+
+function saveScanFrom(value: string) {
+  try {
+    if (value) localStorage.setItem(SCAN_FROM_STORAGE_KEY, value);
+    else localStorage.removeItem(SCAN_FROM_STORAGE_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
 
 interface SmsImportModalProps {
   loans: Loan[];
@@ -63,17 +83,27 @@ export function SmsImportModal({
 
   const [rawText, setRawText] = useState(initialText);
   const [candidates, setCandidates] = useState<ParsedSmsCandidate[]>([]);
-  const [dateWindow, setDateWindow] = useState<SmsDateWindow>('last3');
+  const [dateWindow, setDateWindow] = useState<SmsDateWindow>('all');
+  const [scanFromDate, setScanFromDate] = useState<string>(() => readSavedScanFrom());
+  const initialScanFromRef = useRef(scanFromDate);
 
   const todayISO = getTodayISO();
-  const threeDaysAgoISO = addDays(todayISO, -2);
 
   const activeLoans = useMemo(
     () => loans.filter((l) => l.status !== 'archived'),
     [loans],
   );
 
-  // Hook into native Android callbacks for live permission updates & inbox scan results
+  function triggerNativeScan(fromIso: string) {
+    if (!window.PebbleNative) return;
+    if (window.PebbleNative.scanFromDateAsync) {
+      window.PebbleNative.scanFromDateAsync(fromIso);
+    } else {
+      window.PebbleNative.scanLast3DaysAsync();
+    }
+  }
+
+  // Hook into native Android callbacks for live permission updates & inbox/slice scan results
   useEffect(() => {
     if (!isNative) return;
     window.__pebbleOnSyncState = (stateJson: string) => {
@@ -96,6 +126,11 @@ export function SmsImportModal({
           const direction =
             it.direction === 'credit' || it.direction === 'debit' ? it.direction : 'unknown';
           const matchedLoanId = forcedLoanId || it.matchedLoanId;
+          const senderLower = (it.senderAddress || '').toLowerCase();
+          const isSlice =
+            senderLower.includes('slice') ||
+            senderLower.includes('nesfb') ||
+            /\bslice\b/i.test(it.rawMessage);
           return {
             id: generateId('nsms'),
             rawMessage: it.rawMessage,
@@ -111,7 +146,7 @@ export function SmsImportModal({
             matchConfidence: forcedLoanId ? 'high' : confidence,
             matchReason: forcedLoanId
               ? 'Selected'
-              : it.senderAddress === 'slice'
+              : isSlice
                 ? 'slice'
                 : it.reason,
             isDuplicate: it.isDuplicate,
@@ -132,12 +167,12 @@ export function SmsImportModal({
       setScanError(message || 'Scan failed.');
     };
 
-    // Auto-run inbox + slice notification scan immediately when opening inside Android.
+    // Auto-run scan immediately when opening inside Android (no 3-day cap when scanFromDate is empty).
     const current = getNativeAutoSyncState();
     setNativeState(current);
     if ((current?.hasSmsPermission || current?.hasNotificationListenerAccess) && !initialText.trim()) {
       setScanning(true);
-      window.PebbleNative?.scanLast3DaysAsync();
+      triggerNativeScan(initialScanFromRef.current);
     }
 
     return () => {
@@ -179,10 +214,9 @@ export function SmsImportModal({
   const forcedLoan = forcedLoanId ? loans.find((l) => l.id === forcedLoanId) : null;
 
   const visibleCandidates = useMemo(() => {
-    if (dateWindow === 'all') return candidates;
     if (dateWindow === 'today') return candidates.filter((c) => c.date === todayISO);
-    return candidates.filter((c) => c.date >= threeDaysAgoISO && c.date <= todayISO);
-  }, [candidates, dateWindow, todayISO, threeDaysAgoISO]);
+    return candidates;
+  }, [candidates, dateWindow, todayISO]);
 
   const readyItems = visibleCandidates.filter(
     (c) => c.selected && c.matchedLoanId && c.amount !== null && c.amount > 0,
@@ -252,15 +286,25 @@ export function SmsImportModal({
     onClose();
   }
 
-  function handleScanNow() {
+  function handleScanNow(overrideFrom?: string) {
     if (!window.PebbleNative) return;
     if (!nativeState?.hasSmsPermission && !nativeState?.hasNotificationListenerAccess) {
       window.PebbleNative.requestSmsPermissions();
       return;
     }
+    const targetFrom = overrideFrom !== undefined ? overrideFrom : scanFromDate;
     setScanError('');
     setScanning(true);
-    window.PebbleNative.scanLast3DaysAsync();
+    setDateWindow('all');
+    triggerNativeScan(targetFrom);
+  }
+
+  function handleScanFromChange(nextDate: string) {
+    setScanFromDate(nextDate);
+    saveScanFrom(nextDate);
+    if (isNative && (nativeState?.hasSmsPermission || nativeState?.hasNotificationListenerAccess)) {
+      handleScanNow(nextDate);
+    }
   }
 
   const supportsSliceListener = Boolean(isNative && window.PebbleNative?.openNotificationAccessSettings);
@@ -341,7 +385,7 @@ export function SmsImportModal({
               <button
                 type="button"
                 disabled={scanning}
-                onClick={handleScanNow}
+                onClick={() => handleScanNow()}
                 className="inline-flex items-center gap-1 rounded-lg border border-border-subtle bg-surface px-2.5 py-1 text-[11px] font-semibold text-ink transition hover:bg-surface-muted disabled:opacity-55"
               >
                 <RefreshCw className={`h-3 w-3 ${scanning ? 'animate-spin' : ''}`} />
@@ -386,42 +430,68 @@ export function SmsImportModal({
             </div>
           )}
 
-          {/* Slim filter + tool row */}
-          <div className="flex items-center justify-between gap-2">
-            {candidates.length > 0 ? (
-              <div className="flex rounded-lg bg-surface-muted p-0.5 text-[10px] font-semibold">
-                {(
-                  [
-                    ['last3', '3d'],
-                    ['today', 'Today'],
-                    ['all', 'All'],
-                  ] as const
-                ).map(([key, label]) => (
-                  <button
-                    key={key}
-                    type="button"
-                    onClick={() => setDateWindow(key)}
-                    className={`rounded-md px-2 py-0.5 transition ${
-                      dateWindow === key
-                        ? 'bg-surface text-ink shadow-xs'
-                        : 'text-ink-secondary hover:text-ink'
-                    }`}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-            ) : (
-              <span className="text-[11px] text-ink-muted">
-                {scanning
-                  ? 'Scanning recent alerts...'
-                  : scanError
-                    ? scanError
-                    : pendingLast3Count > 0
-                      ? `${pendingLast3Count} due in last 3 days`
-                      : 'No new alerts'}
-              </span>
-            )}
+          {/* Slim filter + scan-from date + tool row */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              {candidates.length > 0 ? (
+                <div className="flex rounded-lg bg-surface-muted p-0.5 text-[10px] font-semibold">
+                  {(
+                    [
+                      ['today', 'Today'],
+                      ['all', 'All'],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => setDateWindow(key)}
+                      className={`rounded-md px-2.5 py-0.5 transition ${
+                        dateWindow === key
+                          ? 'bg-surface text-ink shadow-xs'
+                          : 'text-ink-secondary hover:text-ink'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <span className="text-[11px] text-ink-muted">
+                  {scanning
+                    ? 'Scanning alerts...'
+                    : scanError
+                      ? scanError
+                      : pendingLast3Count > 0
+                        ? `${pendingLast3Count} due recently`
+                        : 'No new alerts'}
+                </span>
+              )}
+
+              {isNative && (
+                <label className="inline-flex items-center gap-1 rounded-lg border border-border-subtle bg-canvas/60 px-2 py-0.5 text-[10px] font-medium text-ink-muted">
+                  <span>From</span>
+                  <input
+                    type="date"
+                    value={scanFromDate}
+                    max={todayISO}
+                    onChange={(e) => handleScanFromChange(e.target.value)}
+                    className="bg-transparent text-[10px] font-semibold text-ink outline-none"
+                    aria-label="Scan messages from date"
+                  />
+                  {scanFromDate && (
+                    <button
+                      type="button"
+                      onClick={() => handleScanFromChange('')}
+                      className="rounded text-ink-muted hover:text-ink"
+                      title="Scan all dates"
+                      aria-label="Clear scan start date"
+                    >
+                      <X className="h-2.5 w-2.5" />
+                    </button>
+                  )}
+                </label>
+              )}
+            </div>
 
             <div className="flex items-center gap-2 text-[11px] font-semibold">
               <button
@@ -472,25 +542,23 @@ export function SmsImportModal({
 
           {/* Collapsible manual paste */}
           {showPaste && (
-            <div>
-              <div className="relative">
-                <textarea
-                  rows={isNative ? 2 : 3}
-                  value={rawText}
-                  onChange={(e) => setRawText(e.target.value)}
-                  placeholder="Paste bank or UPI credit alert text..."
-                  className="w-full rounded-xl border border-border-subtle bg-canvas/40 p-2.5 text-xs leading-relaxed text-ink outline-none transition focus:border-jade focus:bg-surface focus:ring-2 focus:ring-jade/15"
-                />
-                {rawText && (
-                  <button
-                    type="button"
-                    onClick={() => setRawText('')}
-                    className="absolute right-2 top-2 rounded bg-surface px-1.5 py-0.5 text-[10px] font-semibold text-ink-muted hover:text-ink"
-                  >
-                    Clear
-                  </button>
-                )}
-              </div>
+            <div className="relative">
+              <textarea
+                rows={isNative ? 2 : 3}
+                value={rawText}
+                onChange={(e) => setRawText(e.target.value)}
+                placeholder="Paste bank or UPI credit alert text..."
+                className="w-full rounded-xl border border-border-subtle bg-canvas/40 p-2.5 text-xs leading-relaxed text-ink outline-none transition focus:border-jade focus:bg-surface focus:ring-2 focus:ring-jade/15"
+              />
+              {rawText && (
+                <button
+                  type="button"
+                  onClick={() => setRawText('')}
+                  className="absolute right-2 top-2 rounded bg-surface px-1.5 py-0.5 text-[10px] font-semibold text-ink-muted hover:text-ink"
+                >
+                  Clear
+                </button>
+              )}
             </div>
           )}
 
@@ -499,7 +567,8 @@ export function SmsImportModal({
             <ul className="divide-y divide-border-subtle overflow-hidden rounded-xl border border-border-subtle bg-surface">
               {visibleCandidates.map((item) => {
                 const isDebit = item.direction === 'debit';
-                const isSlice = item.matchReason === 'slice';
+                const isSlice =
+                  item.matchReason === 'slice' || /\bslice\b/i.test(item.rawMessage);
                 return (
                   <li
                     key={item.id}
@@ -668,7 +737,7 @@ export function SmsImportModal({
 
           {candidates.length > 0 && visibleCandidates.length === 0 && (
             <p className="py-4 text-center text-xs text-ink-muted">
-              No alerts in this range. Tap <strong>All</strong> to view older ones.
+              No alerts for today. Tap <strong>All</strong> to view older ones.
             </p>
           )}
         </div>

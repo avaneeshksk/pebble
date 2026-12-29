@@ -66,6 +66,7 @@ export interface PebbleNativeInterface {
   requestSmsPermissions: () => void;
   openNotificationAccessSettings?: () => void;
   scanLast3DaysAsync: () => void;
+  scanFromDateAsync?: (fromDateIso: string) => void;
   upsertLoan: (loanJson: string) => void;
   batchUpsertLoans: (loansJson: string) => void;
   deleteLoan: (loanId: string) => void;

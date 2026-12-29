@@ -26,7 +26,7 @@ const MONTH_MAP: Record<string, string> = {
 };
 
 const CREDIT_RE =
-  /\b(credited|credit|received|recvd|rcvd|deposited|paid\s+(?:to\s+)?you|sent\s+(?:to\s+)?(?:you|your)|transferred\s+to\s+your|(?:sent|paid|transferred)\s+(?:rs\.?|inr|₹|\$)\s*[0-9][0-9,]*(?:\.[0-9]{1,2})?\s+to\s+(?:you|your)|you\s+got|got\s+(?:rs\.?|inr|₹)|money\s+added|added\s+to\s+(?:your|slice)|incoming|cr\.?\s+by|cr\.?\s+to)\b/i;
+  /\b(credited|credit|received|recvd|rcvd|deposited|paid\s+(?:to\s+)?you|sent\s+(?:to\s+)?(?:you|your)|transferred\s+to\s+your|(?:sent|paid|transferred)\s+(?:rs\.?|inr|₹|\$)\s*[0-9][0-9,]*(?:\.[0-9]{1,2})?\s+to\s+(?:you|your)|you\s+got|got\s+(?:rs\.?|inr|₹)|money\s+added|added\s+to\s+(?:your|slice)|incoming|cr\.?\s+by|cr\.?\s+to|cr\.?\s+(?:rs\.?|inr|₹)|(?:rs\.?|inr|₹)\s*[0-9][0-9,]*(?:\.[0-9]{1,2})?\s+cr\.?)\b/i;
 const DEBIT_RE =
   /\b(debited|debit|withdrawn|sent\s+to(?!\s+(?:you|your|me|my)\b)|paid\s+to(?!\s+(?:you|your|me|my)\b)|spent|purchase|dr\.?\s+from)\b/i;
 

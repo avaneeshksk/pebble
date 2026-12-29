@@ -167,7 +167,11 @@ export function ConvertCashModal({
     };
 
     try {
-      window.PebbleNative?.scanLast3DaysAsync?.();
+      if (window.PebbleNative?.scanFromDateAsync) {
+        window.PebbleNative.scanFromDateAsync('');
+      } else {
+        window.PebbleNative?.scanLast3DaysAsync?.();
+      }
     } catch {
       setLoadingAlerts(false);
     }

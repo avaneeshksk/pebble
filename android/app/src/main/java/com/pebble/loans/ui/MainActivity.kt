@@ -727,6 +727,12 @@ class MainActivity : AppCompatActivity() {
 
         @JavascriptInterface
         fun scanLast3DaysAsync() {
+            val fromIso = java.time.LocalDate.now().minusDays(2).toString()
+            scanFromDateAsync(fromIso)
+        }
+
+        @JavascriptInterface
+        fun scanFromDateAsync(fromDateIso: String) {
             val readSmsOk = ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.READ_SMS) ==
                 PackageManager.PERMISSION_GRANTED
             val notifOk = SliceNotificationListener.isEnabled(this@MainActivity)
@@ -737,6 +743,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 return
             }
+            val startOfFromMs = SmsInboxScanner.parseStartOfDayMs(fromDateIso)
             lifecycleScope.launch {
                 try {
                     if (notifOk && SliceNotificationListener.instance == null) {
@@ -747,7 +754,7 @@ class MainActivity : AppCompatActivity() {
                     val globalCutoff = withContext(Dispatchers.IO) { FirestoreSync.fetchGlobalCutoffTime() }
                     val smsItems = if (readSmsOk) {
                         withContext(Dispatchers.IO) {
-                            SmsInboxScanner.scanLast3Days(this@MainActivity, loans, globalCutoff)
+                            SmsInboxScanner.scanFromDate(this@MainActivity, fromDateIso, loans, globalCutoff)
                         }
                     } else {
                         emptyList()
@@ -757,6 +764,7 @@ class MainActivity : AppCompatActivity() {
                             val active = SliceNotificationListener.instance?.getActiveSliceAlerts().orEmpty()
                             val parsedList = mutableListOf<ParsedSms>()
                             for (alert in active) {
+                                if (startOfFromMs != null && alert.timestampMs < startOfFromMs) continue
                                 val parsed = SmsParser.parse(alert.body, "slice", alert.timestampMs, loans, globalCutoff)
                                 if (SmsParser.isLikelyCreditSms(parsed)) {
                                     parsedList.add(parsed)

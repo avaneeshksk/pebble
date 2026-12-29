@@ -20,7 +20,7 @@ object SmsParser {
     )
 
     private val creditRegex = Regex(
-        "\\b(credited|credit|received|recvd|rcvd|deposited|paid\\s+(?:to\\s+)?you|sent\\s+(?:to\\s+)?(?:you|your)|transferred\\s+to\\s+your|(?:sent|paid|transferred)\\s+(?:rs\\.?|inr|₹|\\$)\\s*[0-9][0-9,]*(?:\\.[0-9]{1,2})?\\s+to\\s+(?:you|your)|you\\s+got|got\\s+(?:rs\\.?|inr|₹)|money\\s+added|added\\s+to\\s+(?:your|slice)|incoming|cr\\.?\\s+by|cr\\.?\\s+to)\\b",
+        "\\b(credited|credit|received|recvd|rcvd|deposited|paid\\s+(?:to\\s+)?you|sent\\s+(?:to\\s+)?(?:you|your)|transferred\\s+to\\s+your|(?:sent|paid|transferred)\\s+(?:rs\\.?|inr|₹|\\$)\\s*[0-9][0-9,]*(?:\\.[0-9]{1,2})?\\s+to\\s+(?:you|your)|you\\s+got|got\\s+(?:rs\\.?|inr|₹)|money\\s+added|added\\s+to\\s+(?:your|slice)|incoming|cr\\.?\\s+by|cr\\.?\\s+to|cr\\.?\\s+(?:rs\\.?|inr|₹)|(?:rs\\.?|inr|₹)\\s*[0-9][0-9,]*(?:\\.[0-9]{1,2})?\\s+cr\\.?)\\b",
         RegexOption.IGNORE_CASE,
     )
     private val debitRegex = Regex(

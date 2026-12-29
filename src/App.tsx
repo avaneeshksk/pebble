@@ -1357,11 +1357,11 @@ export function App() {
                 <button
                   type="button"
                   onClick={() => setSmsModalState({ open: true, initialText: '', forcedLoanId: null })}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-border-strong bg-surface px-2.5 text-xs font-semibold text-ink hover:border-jade hover:text-jade sm:px-3"
+                  className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-border-subtle bg-surface px-2.5 text-xs font-semibold text-ink transition hover:border-border-strong hover:bg-surface-muted active:scale-[0.98] sm:px-3"
                   aria-label="SMS Auto-Sync and Alerts"
                   title="SMS Auto-Sync & Alerts"
                 >
-                  <MessageSquareText className="h-4 w-4 text-jade" />
+                  <MessageSquareText className="h-4 w-4 text-ink-muted" />
                   <span className="hidden sm:inline">SMS</span>
                 </button>
                 <button

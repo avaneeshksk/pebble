@@ -288,7 +288,7 @@ export function TodayCollectionView({
               return (
                 <li
                   key={row.loan.id}
-                  className={`px-3.5 py-3 ${
+                  className={`px-3 py-2 ${
                     row.status === 'missed'
                       ? 'bg-rose-soft/15'
                       : isToday && row.status === 'pending'
@@ -296,62 +296,62 @@ export function TodayCollectionView({
                         : ''
                   }`}
                 >
-                  <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-center justify-between gap-2">
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <button
                           type="button"
                           onClick={() => onOpenLoan(row.loan.id)}
-                          className="inline-flex items-center gap-1 truncate text-sm font-bold text-ink hover:text-jade"
+                          className="inline-flex items-center gap-1 truncate text-[13px] font-bold leading-tight text-ink hover:text-jade"
                         >
                           <span className="truncate">{row.loan.borrowerName}</span>
                           <ExternalLink className="h-3 w-3 shrink-0 text-ink-muted" />
                         </button>
-                        <span className="rounded bg-surface-muted px-1.5 py-px text-[10px] font-semibold text-ink-secondary tabular-nums">
+                        <span className="rounded bg-surface-muted px-1.5 py-px text-[9px] font-semibold text-ink-secondary tabular-nums">
                           {row.dayIndex > 0
                             ? `Day ${row.dayIndex}/${row.loan.tenureDays}`
                             : 'Pre-start'}
                         </span>
                       </div>
 
-                      <div className="mt-1 flex flex-wrap items-center gap-1">
+                      <div className="mt-0.5 flex flex-wrap items-center gap-1">
                         {row.status === 'paid' && (
-                          <span className="inline-flex items-center gap-0.5 rounded-full bg-jade-soft px-1.5 py-0.5 text-[10px] font-semibold text-jade">
+                          <span className="inline-flex items-center gap-0.5 rounded-full bg-jade-soft px-1.5 py-px text-[10px] font-semibold text-jade">
                             <Check className="h-2.5 w-2.5" /> Paid
                           </span>
                         )}
                         {row.status === 'overpaid' && (
-                          <span className="inline-flex items-center gap-0.5 rounded-full bg-indigo-soft px-1.5 py-0.5 text-[10px] font-semibold text-indigo-accent">
+                          <span className="inline-flex items-center gap-0.5 rounded-full bg-indigo-soft px-1.5 py-px text-[10px] font-semibold text-indigo-accent">
                             <Check className="h-2.5 w-2.5" /> Extra
                           </span>
                         )}
                         {row.status === 'partial' && (
-                          <span className="inline-flex items-center gap-0.5 rounded-full bg-amber-soft px-1.5 py-0.5 text-[10px] font-semibold text-amber-accent">
+                          <span className="inline-flex items-center gap-0.5 rounded-full bg-amber-soft px-1.5 py-px text-[10px] font-semibold text-amber-accent">
                             <Clock className="h-2.5 w-2.5" /> Partial
                           </span>
                         )}
                         {row.status === 'missed' && (
-                          <span className="inline-flex items-center gap-0.5 rounded-full bg-rose-soft px-1.5 py-0.5 text-[10px] font-semibold text-rose-accent">
+                          <span className="inline-flex items-center gap-0.5 rounded-full bg-rose-soft px-1.5 py-px text-[10px] font-semibold text-rose-accent">
                             <AlertCircle className="h-2.5 w-2.5" /> Missed
                           </span>
                         )}
                         {row.status === 'pending' && (
-                          <span className="inline-flex items-center gap-0.5 rounded-full bg-amber-soft/75 px-1.5 py-0.5 text-[10px] font-semibold text-amber-accent">
+                          <span className="inline-flex items-center gap-0.5 rounded-full bg-amber-soft/75 px-1.5 py-px text-[10px] font-semibold text-amber-accent">
                             <Clock className="h-2.5 w-2.5" /> Due
                           </span>
                         )}
                         {row.status === 'waived' && (
-                          <span className="rounded-full bg-amber-soft px-1.5 py-0.5 text-[10px] font-semibold text-amber-accent">
+                          <span className="rounded-full bg-amber-soft px-1.5 py-px text-[10px] font-semibold text-amber-accent">
                             Waived off
                           </span>
                         )}
                         {row.entry?.isLate && (
-                          <span className="rounded-full bg-amber-soft px-1.5 py-0.5 text-[10px] font-semibold text-amber-accent">
+                          <span className="rounded-full bg-amber-soft px-1.5 py-px text-[10px] font-semibold text-amber-accent">
                             Late
                           </span>
                         )}
                         {row.entry?.isCatchup && (
-                          <span className="rounded-full bg-indigo-soft px-1.5 py-0.5 text-[10px] font-semibold text-indigo-accent">
+                          <span className="rounded-full bg-indigo-soft px-1.5 py-px text-[10px] font-semibold text-indigo-accent">
                             Catch-up
                           </span>
                         )}
@@ -385,50 +385,61 @@ export function TodayCollectionView({
                             L
                           </span>
                         )}
+                        {row.loan.businessName && (
+                          <span className="truncate text-[10px] text-ink-muted">
+                            · {row.loan.businessName}
+                          </span>
+                        )}
                       </div>
 
-                      {/* Subtle detail line */}
-                      <div className="mt-1 space-y-0.5 text-[10px] text-ink-muted tabular-nums">
-                        {row.loan.businessName && <div>{row.loan.businessName}</div>}
-                        {row.entry?.isCatchup &&
-                          row.entry.coveredDays &&
-                          row.entry.coveredDays.length > 0 && (
-                            <div className="text-indigo-accent">
-                              Covers{' '}
-                              {row.entry.coveredDays
-                                .map(
-                                  (c) =>
-                                    `${formatDisplayDate(c.date, { omitYear: true })} (${formatCurrency(c.amount, currencySymbol)}, Late)`,
-                                )
-                                .join(' + ')}
-                              {row.expectedAmount > 0
-                                ? ` + ${formatDisplayDate(selectedDate, { omitYear: true })} (${formatCurrency(Math.min(row.collectedAmount, row.expectedAmount), currencySymbol)})`
-                                : ''}
-                              {(row.entry.extraAmount ?? 0) > 0.01
-                                ? ` + Extra ${formatCurrency(row.entry.extraAmount ?? 0, currencySymbol)}`
-                                : ''}
-                            </div>
-                          )}
-                        {row.entry?.isLate &&
+                      {/* Optional catch-up / late detail line only when present */}
+                      {((row.entry?.isCatchup &&
+                        row.entry.coveredDays &&
+                        row.entry.coveredDays.length > 0) ||
+                        (row.entry?.isLate &&
                           row.entry.settledBy &&
-                          row.entry.settledBy.length > 0 && (
-                            <div className="text-amber-accent">
-                              Settled on{' '}
-                              {row.entry.settledBy
-                                .map(
-                                  (s) =>
-                                    `${formatDisplayDate(s.date, { omitYear: true })} (${formatCurrency(s.amount, currencySymbol)})`,
-                                )
-                                .join(', ')}
-                            </div>
-                          )}
-                      </div>
+                          row.entry.settledBy.length > 0)) && (
+                        <div className="mt-0.5 space-y-0.5 text-[10px] text-ink-muted tabular-nums">
+                          {row.entry?.isCatchup &&
+                            row.entry.coveredDays &&
+                            row.entry.coveredDays.length > 0 && (
+                              <div className="text-indigo-accent">
+                                Covers{' '}
+                                {row.entry.coveredDays
+                                  .map(
+                                    (c) =>
+                                      `${formatDisplayDate(c.date, { omitYear: true })} (${formatCurrency(c.amount, currencySymbol)}, Late)`,
+                                  )
+                                  .join(' + ')}
+                                {row.expectedAmount > 0
+                                  ? ` + ${formatDisplayDate(selectedDate, { omitYear: true })} (${formatCurrency(Math.min(row.collectedAmount, row.expectedAmount), currencySymbol)})`
+                                  : ''}
+                                {(row.entry.extraAmount ?? 0) > 0.01
+                                  ? ` + Extra ${formatCurrency(row.entry.extraAmount ?? 0, currencySymbol)}`
+                                  : ''}
+                              </div>
+                            )}
+                          {row.entry?.isLate &&
+                            row.entry.settledBy &&
+                            row.entry.settledBy.length > 0 && (
+                              <div className="text-amber-accent">
+                                Settled on{' '}
+                                {row.entry.settledBy
+                                  .map(
+                                    (s) =>
+                                      `${formatDisplayDate(s.date, { omitYear: true })} (${formatCurrency(s.amount, currencySymbol)})`,
+                                  )
+                                  .join(', ')}
+                              </div>
+                            )}
+                        </div>
+                      )}
                     </div>
 
-                    <div className="flex shrink-0 flex-col items-end gap-1.5 tabular-nums">
+                    <div className="flex shrink-0 items-center gap-2 tabular-nums">
                       <div className="text-right">
                         <div
-                          className={`text-sm font-extrabold ${
+                          className={`text-[13px] font-extrabold leading-tight ${
                             row.collectedAmount > 0
                               ? 'text-ink'
                               : row.status === 'missed'
@@ -438,7 +449,7 @@ export function TodayCollectionView({
                         >
                           {formatCurrency(row.collectedAmount, currencySymbol)}
                         </div>
-                        <div className="text-[10px] text-ink-muted">
+                        <div className="text-[9px] text-ink-muted">
                           of {formatCurrency(row.expectedAmount, currencySymbol)}
                         </div>
                       </div>

@@ -45,24 +45,29 @@ interface LoanFormModalProps {
 
 interface LoanPlan {
   id: string;
-  label: string;
   principal: number;
   tenureDays: number;
   totalRepayable: number;
 }
 
 const LOAN_PLANS: LoanPlan[] = [
-  { id: 'p_10k', label: '₹10,000 (10% · 60 days)', principal: 10000, tenureDays: 60, totalRepayable: 11000 },
-  { id: 'p_15k', label: '₹15,000 (10% · 60 days)', principal: 15000, tenureDays: 60, totalRepayable: 16500 },
-  { id: 'p_20k', label: '₹20,000 (10% · 60 days)', principal: 20000, tenureDays: 60, totalRepayable: 22000 },
-  { id: 'p_30k', label: '₹30,000 (10% · 60 days)', principal: 30000, tenureDays: 60, totalRepayable: 33000 },
-  { id: 'p_40k', label: '₹40,000 (10% · 60 days)', principal: 40000, tenureDays: 60, totalRepayable: 44000 },
-  { id: 'p_50k', label: '₹50,000 → ₹60,000 (60 days · ₹1,000/d)', principal: 50000, tenureDays: 60, totalRepayable: 60000 },
-  { id: 'p_57k', label: '₹57,300 → ₹70,000 (70 days)', principal: 57300, tenureDays: 70, totalRepayable: 70000 },
-  { id: 'p_64k', label: '₹64,600 → ₹80,000 (80 days)', principal: 64600, tenureDays: 80, totalRepayable: 80000 },
-  { id: 'p_72k', label: '₹72,100 → ₹90,000 (90 days)', principal: 72100, tenureDays: 90, totalRepayable: 90000 },
-  { id: 'p_80k', label: '₹80,000 → ₹1,00,000 (100 days)', principal: 80000, tenureDays: 100, totalRepayable: 100000 },
+  { id: 'p_10k', principal: 10000, tenureDays: 60, totalRepayable: 11000 },
+  { id: 'p_15k', principal: 15000, tenureDays: 60, totalRepayable: 16500 },
+  { id: 'p_20k', principal: 20000, tenureDays: 60, totalRepayable: 22000 },
+  { id: 'p_30k', principal: 30000, tenureDays: 60, totalRepayable: 33000 },
+  { id: 'p_40k', principal: 40000, tenureDays: 60, totalRepayable: 44000 },
+  { id: 'p_50k', principal: 50000, tenureDays: 60, totalRepayable: 60000 },
+  { id: 'p_57k', principal: 57300, tenureDays: 70, totalRepayable: 70000 },
+  { id: 'p_64k', principal: 64600, tenureDays: 80, totalRepayable: 80000 },
+  { id: 'p_72k', principal: 72100, tenureDays: 90, totalRepayable: 90000 },
+  { id: 'p_80k', principal: 80000, tenureDays: 100, totalRepayable: 100000 },
 ];
+
+function formatPlanLabel(plan: LoanPlan, currencySymbol: string): string {
+  const rate = ((plan.totalRepayable - plan.principal) / plan.principal) * 100;
+  const rateText = Number.isInteger(rate) ? `${rate}%` : `${rate.toFixed(1)}%`;
+  return `${formatCurrency(plan.principal, currencySymbol)} → ${formatCurrency(plan.totalRepayable, currencySymbol)} · ${plan.tenureDays}d · ${rateText}`;
+}
 
 const TENURE_PRESETS = [60, 70, 80, 90, 100];
 
@@ -455,12 +460,12 @@ export function LoanFormModal({
                 value={selectedPlanId}
                 onChange={(e) => handlePlanChange(e.target.value)}
                 aria-label="Loan plan"
-                className="w-full sm:w-auto rounded-xl border border-border-strong bg-surface px-3 py-1.5 text-xs font-semibold text-ink outline-none focus:border-jade focus:ring-2 focus:ring-jade/15"
+                className="w-full sm:w-auto rounded-xl border border-border-strong bg-surface px-2.5 py-1.5 text-[11px] font-semibold text-ink tabular-nums outline-none focus:border-jade focus:ring-2 focus:ring-jade/15"
               >
                 <option value="custom">Custom</option>
                 {LOAN_PLANS.map((plan) => (
                   <option key={plan.id} value={plan.id}>
-                    {plan.label}
+                    {formatPlanLabel(plan, currencySymbol)}
                   </option>
                 ))}
               </select>

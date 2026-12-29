@@ -5,6 +5,7 @@ import {
   LoanMetrics,
   LoanWithMetrics,
   PaymentEntry,
+  PaymentSource,
   PortfolioSummary,
 } from '../types';
 import { addDays, diffDays, getTodayISO, isSameMonth } from './date';
@@ -114,19 +115,16 @@ export function computeLoanMetrics(loan: Loan, todayISO: string = getTodayISO())
     totalRepayable > 0 ? Math.min(100, ((totalReceived + totalWaived) / totalRepayable) * 100) : 0;
   const isCompletedByPayment = totalRemaining <= 0.01;
 
-  // Today's status
+  // Today's direct payment status (used for effectiveEndDate calculation)
   const todayEntries = paymentsByDate.get(todayISO) ?? [];
   const todayPaidAmount = round2(
     todayEntries.reduce((sum, e) => sum + (e.status === 'paid' ? e.amount : 0), 0),
   );
-  const todayExcused = todayEntries.some((e) => e.status === 'excused');
   let todayStatus: DayRowStatus = 'pending';
   if (todayPaidAmount >= dailyInstallment - 0.01) {
     todayStatus = todayPaidAmount > dailyInstallment + 0.01 ? 'overpaid' : 'paid';
   } else if (todayPaidAmount > 0) {
     todayStatus = 'partial';
-  } else if (todayExcused) {
-    todayStatus = 'excused';
   } else if (isCompletedByPayment) {
     todayStatus = 'paid';
   }
@@ -168,6 +166,8 @@ export function computeLoanMetrics(loan: Loan, todayISO: string = getTodayISO())
 
   // Build day-by-day ledger from loan.startDate (or an earlier actual payment date if present)
   // through max(today, lastPaymentDate). No synthetic "Before start" rows are added.
+  // Legacy Firestore entries with status === 'excused' are intentionally ignored as payments
+  // so those days count as normal unpaid/missed days unless caught up.
   let minLedgerDate = loan.startDate;
   for (const dateKey of paymentsByDate.keys()) {
     if (dateKey < minLedgerDate) minLedgerDate = dateKey;
@@ -178,23 +178,48 @@ export function computeLoanMetrics(loan: Loan, todayISO: string = getTodayISO())
     maxLedgerDate = lastPaymentDate;
   }
 
-  const ledger: DayLedgerEntry[] = [];
-  let missedDaysCount = 0;
-  let excusedDaysCount = 0;
-  let missedThisMonth = 0;
-  let fullPaidDaysCount = 0;
+  // Pass 1: Build chronological day records and allocate direct cash to each day's own due first.
+  // Any surplus on a due day is allocated oldest-first (FIFO) to prior unpaid/partial due days.
+  // Remaining surplus after catching up all prior missed days stays on that day as extraAmount (advance).
+  interface WorkingDay {
+    date: string;
+    entries: PaymentEntry[];
+    directPaidAmount: number;
+    paidAmount: number;
+    hasWaived: boolean;
+    isBeforeStart: boolean;
+    isPast: boolean;
+    isToday: boolean;
+    isFuture: boolean;
+    daysAgo: number;
+    isYesterday: boolean;
+    dayIndex: number;
+    shortfall: number;
+    isLate: boolean;
+    isCatchup: boolean;
+    settledBy: Array<{ date: string; amount: number; source: PaymentSource }>;
+    coveredDays: Array<{ date: string; amount: number }>;
+    extraAmount: number;
+  }
 
+  const derivePrimarySource = (entries: PaymentEntry[]): PaymentSource => {
+    const paidEntries = entries.filter((e) => e.status === 'paid' && e.amount > 0);
+    if (paidEntries.some((e) => e.source === 'sms')) return 'sms';
+    if (paidEntries.some((e) => e.source === 'manual')) return 'manual';
+    return paidEntries[0]?.source ?? 'manual';
+  };
+
+  const workingDays: WorkingDay[] = [];
   let cursor = minLedgerDate;
-  let dayIndex = 1;
+  let safetyCount = 1;
   // Safety cap: 3650 days (10 years)
-  while (cursor <= maxLedgerDate && dayIndex <= 3650) {
+  while (cursor <= maxLedgerDate && safetyCount <= 3650) {
     const entries = (paymentsByDate.get(cursor) ?? []).slice().sort((a, b) =>
       b.createdAt.localeCompare(a.createdAt),
     );
-    const paidAmount = round2(
+    const directPaidAmount = round2(
       entries.reduce((sum, e) => sum + (e.status === 'paid' ? e.amount : 0), 0),
     );
-    const hasExcused = entries.some((e) => e.status === 'excused');
     const hasWaived = entries.some((e) => e.status === 'waived');
     const isToday = cursor === todayISO;
     const daysAgo = diffDays(todayISO, cursor);
@@ -203,73 +228,145 @@ export function computeLoanMetrics(loan: Loan, todayISO: string = getTodayISO())
     const isPast = cursor < todayISO;
     const isFuture = cursor > todayISO;
 
-    let status: DayRowStatus;
-    if (paidAmount >= dailyInstallment - 0.01) {
-      status = paidAmount > dailyInstallment + 0.01 ? 'overpaid' : 'paid';
-      fullPaidDaysCount += 1;
-    } else if (hasWaived && paidAmount <= 0) {
-      status = 'waived';
-    } else if (paidAmount > 0) {
-      status = 'partial';
-    } else if (hasExcused) {
-      status = 'excused';
-      if (!isBeforeStart && (isPast || isToday)) {
-        excusedDaysCount += 1;
+    const ownDue = isBeforeStart ? 0 : dailyInstallment;
+    const ownAllocated = isBeforeStart ? directPaidAmount : round2(Math.min(directPaidAmount, ownDue));
+    let surplus = isBeforeStart ? 0 : round2(Math.max(0, directPaidAmount - ownDue));
+    const isWaivedOnly = hasWaived && directPaidAmount <= 0;
+
+    const day: WorkingDay = {
+      date: cursor,
+      entries,
+      directPaidAmount,
+      paidAmount: ownAllocated,
+      hasWaived,
+      isBeforeStart,
+      isPast,
+      isToday,
+      isFuture,
+      daysAgo,
+      isYesterday,
+      dayIndex: isBeforeStart ? 0 : diffDays(cursor, loan.startDate) + 1,
+      shortfall:
+        isBeforeStart || isWaivedOnly
+          ? 0
+          : round2(Math.max(0, ownDue - ownAllocated)),
+      isLate: false,
+      isCatchup: false,
+      settledBy: [],
+      coveredDays: [],
+      extraAmount: 0,
+    };
+
+    // Allocate surplus oldest-first (FIFO) to prior unpaid/partial due days
+    if (!isBeforeStart && surplus > 0.01) {
+      const source = derivePrimarySource(entries);
+      for (const prior of workingDays) {
+        if (prior.isBeforeStart || prior.shortfall <= 0.01) continue;
+        // Skip days that are already waived or auto-settled after final payment
+        if (prior.hasWaived && prior.paidAmount <= 0) continue;
+        const take = round2(Math.min(surplus, prior.shortfall));
+        if (take <= 0.01) continue;
+
+        prior.paidAmount = round2(prior.paidAmount + take);
+        prior.shortfall = round2(Math.max(0, dailyInstallment - prior.paidAmount));
+        prior.isLate = true;
+        prior.settledBy.push({ date: cursor, amount: take, source });
+
+        day.coveredDays.push({ date: prior.date, amount: take });
+        day.isCatchup = true;
+
+        surplus = round2(surplus - take);
+        if (surplus <= 0.01) break;
       }
-    } else if (isBeforeStart) {
+
+      if (surplus > 0.01) {
+        day.extraAmount = surplus;
+        day.paidAmount = round2(day.paidAmount + surplus);
+      }
+    }
+
+    workingDays.push(day);
+    cursor = addDays(cursor, 1);
+    safetyCount += 1;
+  }
+
+  // Pass 2: Derive final day statuses and grace counts after catch-up allocation.
+  // Caught-up missed days are now paid (Late), so they no longer consume grace days.
+  const ledger: DayLedgerEntry[] = [];
+  let missedDaysCount = 0;
+  let missedThisMonth = 0;
+  let fullPaidDaysCount = 0;
+
+  for (const day of workingDays) {
+    let status: DayRowStatus;
+    if (day.isBeforeStart) {
       status = 'prestart';
-    } else if (isPast) {
-      if (isCompletedByPayment && lastPaymentDate && cursor > lastPaymentDate) {
+    } else if (day.extraAmount > 0.01) {
+      status = 'overpaid';
+      fullPaidDaysCount += 1;
+    } else if (day.paidAmount >= dailyInstallment - 0.01) {
+      status = 'paid';
+      fullPaidDaysCount += 1;
+    } else if (day.hasWaived && day.directPaidAmount <= 0) {
+      status = 'waived';
+    } else if (day.paidAmount > 0) {
+      status = 'partial';
+    } else if (day.isPast) {
+      if (isCompletedByPayment && lastPaymentDate && day.date > lastPaymentDate) {
         status = 'paid';
       } else {
         status = 'missed';
         missedDaysCount += 1;
-        if (isSameMonth(cursor, todayISO)) {
+        if (isSameMonth(day.date, todayISO)) {
           missedThisMonth += 1;
         }
       }
-    } else if (isToday) {
+    } else if (day.isToday) {
       status = isCompletedByPayment ? 'paid' : 'pending';
     } else {
-      status = isFuture ? 'pending' : 'paid';
+      status = day.isFuture ? 'pending' : 'paid';
     }
 
     const shortfall =
       status === 'missed'
         ? dailyInstallment
         : status === 'partial'
-          ? round2(Math.max(0, dailyInstallment - paidAmount))
+          ? round2(Math.max(0, dailyInstallment - day.paidAmount))
           : status === 'pending'
             ? dailyInstallment
             : 0;
 
-    const split = splitPrincipalInterest(paidAmount, principalRatio);
+    const split = splitPrincipalInterest(day.paidAmount, principalRatio);
 
-    if (!(isFuture && entries.length === 0)) {
+    if (!(day.isFuture && day.entries.length === 0)) {
       ledger.push({
-        date: cursor,
+        date: day.date,
         status,
-        expectedAmount: status === 'prestart' ? 0 : dailyInstallment,
-        paidAmount,
+        expectedAmount: day.isBeforeStart ? 0 : dailyInstallment,
+        paidAmount: day.paidAmount,
+        directPaidAmount: day.directPaidAmount,
         shortfall,
         principalComponent: split.principal,
         interestComponent: split.interest,
-        entries,
-        isToday,
-        isYesterday,
-        daysAgo,
-        dayIndex: isBeforeStart ? 0 : diffDays(cursor, loan.startDate) + 1,
+        entries: day.entries,
+        isToday: day.isToday,
+        isYesterday: day.isYesterday,
+        daysAgo: day.daysAgo,
+        dayIndex: day.dayIndex,
+        ...(day.isLate ? { isLate: true, settledBy: day.settledBy } : {}),
+        ...(day.isCatchup ? { isCatchup: true, coveredDays: day.coveredDays } : {}),
+        ...(day.extraAmount > 0.01 ? { extraAmount: day.extraAmount } : {}),
       });
     }
 
-    cursor = addDays(cursor, 1);
-    dayIndex += 1;
+    if (day.isToday) {
+      todayStatus = status;
+    }
   }
 
   // Latest on top!
   ledger.reverse();
 
-  const totalSkippedDaysCount = missedDaysCount + excusedDaysCount;
   const totalMonths = Math.max(1, Math.ceil(tenureDays / 30));
   const totalGraceAllowed = totalMonths * loan.allowedMissedPerMonth + loan.graceBonusDays;
   const graceRemainingTotal = totalGraceAllowed - missedDaysCount;
@@ -300,8 +397,6 @@ export function computeLoanMetrics(loan: Loan, todayISO: string = getTodayISO())
     fullPaidDaysCount,
     progressPercent,
     missedDaysCount,
-    excusedDaysCount,
-    totalSkippedDaysCount,
     missedThisMonth,
     totalGraceAllowed,
     graceRemainingTotal,

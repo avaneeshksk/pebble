@@ -21,7 +21,6 @@ import {
   LoanWithMetrics,
   ParsedSmsCandidate,
   PaymentEntry,
-  PaymentStatus,
   UserPreferences,
 } from './types';
 import { getEffectiveTodayISO } from './lib/date';
@@ -158,7 +157,6 @@ export function App() {
   const [paymentModalState, setPaymentModalState] = useState<{
     loanId: string;
     date: string;
-    mode: PaymentStatus;
   } | null>(null);
 
   const [closeLoanId, setCloseLoanId] = useState<string | null>(null);
@@ -693,9 +691,7 @@ export function App() {
     }
     void persistLoan(updatedLoan);
     notify(
-      entry.status === 'excused'
-        ? `Excused ${entry.date} for ${loan.borrowerName}.`
-        : `Recorded ${formatCurrency(entry.amount, preferences.currencySymbol)} for ${loan.borrowerName}.`,
+      `Recorded ${formatCurrency(entry.amount, preferences.currencySymbol)} for ${loan.borrowerName}.`,
     );
   }
 
@@ -1359,8 +1355,8 @@ export function App() {
                 expanded={expandedId === item.loan.id}
                 onToggleExpand={() => toggleExpand(item.loan.id)}
                 onQuickMarkPaid={handleQuickMarkPaid}
-                onOpenPaymentModal={(loan, date, mode = 'paid') =>
-                  setPaymentModalState({ loanId: loan.id, date, mode })
+                onOpenPaymentModal={(loan, date) =>
+                  setPaymentModalState({ loanId: loan.id, date })
                 }
                 onDeletePaymentEntry={handleDeletePaymentEntry}
                 onEditLoan={(loan) => {
@@ -1412,7 +1408,6 @@ export function App() {
         <PaymentModal
           loan={activePaymentLoan}
           initialDate={paymentModalState.date}
-          initialMode={paymentModalState.mode}
           currencySymbol={preferences.currencySymbol}
           onClose={() => setPaymentModalState(null)}
           onAddEntry={handleAddPaymentEntry}

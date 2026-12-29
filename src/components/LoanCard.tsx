@@ -12,7 +12,6 @@ import {
   Phone,
   Plus,
   RotateCcw,
-  ShieldCheck,
   Trash2,
 } from 'lucide-react';
 import { DayLedgerEntry, DayRowStatus, Loan, LoanWithMetrics } from '../types';
@@ -29,7 +28,7 @@ interface LoanCardProps {
   expanded: boolean;
   onToggleExpand: () => void;
   onQuickMarkPaid: (loan: Loan, dateISO: string) => void;
-  onOpenPaymentModal: (loan: Loan, dateISO: string, mode?: 'paid' | 'excused') => void;
+  onOpenPaymentModal: (loan: Loan, dateISO: string) => void;
   onDeletePaymentEntry: (loan: Loan, paymentId: string) => void;
   onEditLoan: (loan: Loan) => void;
   onAddBonusGrace: (loan: Loan, delta: number) => void;
@@ -38,7 +37,7 @@ interface LoanCardProps {
   onDeleteLoan: (loan: Loan) => void;
 }
 
-type LedgerFilter = 'all' | 'missed' | 'paid' | 'excused';
+type LedgerFilter = 'all' | 'missed' | 'paid';
 
 const AVATAR_STYLES = [
   'bg-emerald-100 text-emerald-800',
@@ -90,12 +89,6 @@ function DayStatusBadge({ status }: { status: DayRowStatus }) {
           <AlertCircle className="h-2.5 w-2.5" /> Missed
         </span>
       );
-    case 'excused':
-      return (
-        <span className="inline-flex items-center gap-0.5 rounded-full bg-surface-muted px-1.5 py-0.5 text-[10px] font-semibold text-ink-secondary">
-          <ShieldCheck className="h-2.5 w-2.5" /> Excused
-        </span>
-      );
     case 'waived':
       return (
         <span className="inline-flex items-center gap-0.5 rounded-full bg-amber-soft px-1.5 py-0.5 text-[10px] font-semibold text-amber-accent">
@@ -135,6 +128,7 @@ export function LoanCard({
   // Default to last 3 entries; each "Show more" click adds 5 more entries
   const [visibleCount, setVisibleCount] = useState(3);
   const [ledgerFilter, setLedgerFilter] = useState<LedgerFilter>('all');
+  const [expandedDayISO, setExpandedDayISO] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
 
   const isDone = loan.status === 'completed' || metrics.isCompletedByPayment;
@@ -149,7 +143,6 @@ export function LoanCard({
           if (ledgerFilter === 'paid') {
             return row.status === 'paid' || row.status === 'overpaid' || row.status === 'partial';
           }
-          if (ledgerFilter === 'excused') return row.status === 'excused';
           return true;
         })
       : metrics.ledger;
@@ -278,6 +271,10 @@ export function LoanCard({
               }}
             />
           </div>
+          <div className="mt-1 text-[10px] text-ink-muted tabular-nums">
+            P {formatCurrency(loan.principal, currencySymbol)} ·{' '}
+            {formatPercent(metrics.monthlyInterestRate)}/mo
+          </div>
         </div>
 
         {/* Right: Quick Action + Chevron */}
@@ -306,10 +303,6 @@ export function LoanCard({
                   ? `Pay ${formatCurrency(loan.dailyInstallment - metrics.todayPaidAmount, currencySymbol)}`
                   : `Mark ${formatCurrency(loan.dailyInstallment, currencySymbol)}`}
               </button>
-            ) : metrics.todayStatus === 'excused' ? (
-              <span className="rounded-lg bg-surface-muted px-2.5 py-1 text-[11px] font-semibold text-ink-secondary">
-                Excused
-              </span>
             ) : null}
           </div>
 
@@ -454,9 +447,6 @@ export function LoanCard({
                           {metrics.missedDaysCount}
                           <span className="font-normal text-ink-muted">
                             /{metrics.totalGraceAllowed}
-                            {metrics.excusedDaysCount > 0
-                              ? ` (${metrics.excusedDaysCount} exc)`
-                              : ''}
                           </span>
                         </div>
                       </div>
@@ -522,7 +512,6 @@ export function LoanCard({
                         ['all', 'All'],
                         ['missed', `Missed (${metrics.missedDaysCount})`],
                         ['paid', 'Paid'],
-                        ['excused', `Exc (${metrics.excusedDaysCount})`],
                       ] as const
                     ).map(([key, label]) => (
                       <button
@@ -546,133 +535,333 @@ export function LoanCard({
               </div>
 
               <ul className="divide-y divide-border-subtle">
-                {visibleRows.map((row) => (
-                  <li
-                    key={row.date}
-                    className={`flex items-center justify-between gap-2 px-3 py-2 ${
-                      row.status === 'missed'
-                        ? 'bg-rose-soft/18'
-                        : row.isToday && row.status === 'pending'
-                          ? 'bg-amber-soft/18'
-                          : ''
-                    }`}
-                  >
-                    <div className="flex min-w-0 items-center gap-2.5">
-                      <div className="w-[70px] shrink-0">
-                        <div className="text-[11px] font-bold text-ink tabular-nums">
-                          {formatDisplayDate(row.date, { omitYear: true })}
-                        </div>
-                        <div className="text-[10px] text-ink-muted">
-                          {row.isToday
-                            ? 'Today'
-                            : row.isYesterday
-                              ? 'Yesterday'
-                              : formatWeekday(row.date)}
-                        </div>
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <DayStatusBadge status={row.status} />
-                          {row.entries.some((e) => e.source === 'sms') && (
-                            <span className="rounded bg-surface-muted px-1 py-px font-mono text-[9px] text-ink-secondary">
-                              SMS
-                            </span>
-                          )}
-                          {row.paidAmount > 0 && (
-                            <span className="text-[10px] text-ink-muted tabular-nums">
-                              P {formatCurrency(row.principalComponent, currencySymbol)} · I{' '}
-                              {formatCurrency(row.interestComponent, currencySymbol)}
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                    </div>
+                {visibleRows.map((row) => {
+                  const isRowExpanded = expandedDayISO === row.date;
+                  const hasSms = row.entries.some(
+                    (e) => e.status === 'paid' && e.source === 'sms',
+                  );
+                  const hasCash = row.entries.some(
+                    (e) => e.status === 'paid' && e.source === 'manual',
+                  );
+                  const displayAmount =
+                    row.directPaidAmount > 0 ? row.directPaidAmount : row.paidAmount;
+                  const ownCoveredAmount = Math.min(
+                    row.directPaidAmount,
+                    row.expectedAmount,
+                  );
 
-                    <div className="flex items-center gap-1.5">
-                      <span
-                        className={`text-xs font-bold tabular-nums ${
-                          row.status === 'missed'
-                            ? 'text-rose-accent'
-                            : row.status === 'waived'
-                              ? 'text-amber-accent'
-                              : row.paidAmount > 0
-                                ? 'text-ink'
-                                : 'text-ink-muted font-medium'
-                        }`}
+                  return (
+                    <li
+                      key={row.date}
+                      className={
+                        row.status === 'missed'
+                          ? 'bg-rose-soft/18'
+                          : row.isToday && row.status === 'pending'
+                            ? 'bg-amber-soft/18'
+                            : ''
+                      }
+                    >
+                      <div
+                        role="button"
+                        tabIndex={0}
+                        aria-expanded={isRowExpanded}
+                        onClick={() =>
+                          setExpandedDayISO((prev) =>
+                            prev === row.date ? null : row.date,
+                          )
+                        }
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            setExpandedDayISO((prev) =>
+                              prev === row.date ? null : row.date,
+                            );
+                          }
+                        }}
+                        className="flex cursor-pointer items-center justify-between gap-2 px-3 py-2 transition hover:bg-surface-muted/40"
                       >
-                        {row.paidAmount > 0
-                          ? formatCurrency(row.paidAmount, currencySymbol)
-                          : row.status === 'waived'
-                            ? formatCurrency(
-                                row.entries
-                                  .filter((e) => e.status === 'waived')
-                                  .reduce((s, e) => s + e.amount, 0),
-                                currencySymbol,
-                              )
-                            : row.status === 'missed'
-                              ? formatCurrency(0, currencySymbol)
-                              : row.status === 'prestart'
-                                ? '—'
-                                : formatCurrency(row.expectedAmount, currencySymbol)}
-                      </span>
+                        <div className="flex min-w-0 items-center gap-2.5">
+                          <div className="w-[70px] shrink-0">
+                            <div className="text-[11px] font-bold text-ink tabular-nums">
+                              {formatDisplayDate(row.date, { omitYear: true })}
+                            </div>
+                            <div className="text-[10px] text-ink-muted">
+                              {row.isToday
+                                ? 'Today'
+                                : row.isYesterday
+                                  ? 'Yesterday'
+                                  : formatWeekday(row.date)}
+                            </div>
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-1">
+                              <DayStatusBadge status={row.status} />
+                              {row.isLate && (
+                                <span className="rounded-full bg-amber-soft px-1.5 py-0.5 text-[10px] font-semibold text-amber-accent">
+                                  Late
+                                </span>
+                              )}
+                              {row.isCatchup && (
+                                <span className="rounded-full bg-indigo-soft px-1.5 py-0.5 text-[10px] font-semibold text-indigo-accent">
+                                  Catch-up
+                                </span>
+                              )}
+                              {hasSms && (
+                                <span className="rounded bg-surface-muted px-1 py-px font-mono text-[9px] text-ink-secondary">
+                                  SMS
+                                </span>
+                              )}
+                              {hasCash && (
+                                <span className="rounded bg-surface-muted px-1 py-px font-mono text-[9px] text-ink-secondary">
+                                  CASH
+                                </span>
+                              )}
+                              {!row.isCatchup && row.paidAmount > 0 && (
+                                <span className="text-[10px] text-ink-muted tabular-nums">
+                                  P {formatCurrency(row.principalComponent, currencySymbol)} · I{' '}
+                                  {formatCurrency(row.interestComponent, currencySymbol)}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        </div>
 
-                      {(row.status === 'missed' ||
-                        row.status === 'pending' ||
-                        row.status === 'partial' ||
-                        row.status === 'prestart') && (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => onQuickMarkPaid(loan, row.date)}
-                            className="rounded-md bg-jade-soft px-2 py-0.5 text-[10px] font-semibold text-jade hover:bg-jade hover:text-white"
+                        <div className="flex items-center gap-1.5">
+                          <span
+                            className={`text-xs font-bold tabular-nums ${
+                              row.status === 'missed'
+                                ? 'text-rose-accent'
+                                : row.status === 'waived'
+                                  ? 'text-amber-accent'
+                                  : displayAmount > 0
+                                    ? 'text-ink'
+                                    : 'text-ink-muted font-medium'
+                            }`}
                           >
-                            Paid
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => onOpenPaymentModal(loan, row.date, 'paid')}
-                            className="rounded-md border border-border-subtle px-1 py-0.5 text-ink-secondary hover:text-ink"
-                            title="Custom amount or excuse day"
-                          >
-                            <MoreHorizontal className="h-3 w-3" />
-                          </button>
-                        </>
-                      )}
+                            {displayAmount > 0
+                              ? formatCurrency(displayAmount, currencySymbol)
+                              : row.status === 'waived'
+                                ? formatCurrency(
+                                    row.entries
+                                      .filter((e) => e.status === 'waived')
+                                      .reduce((s, e) => s + e.amount, 0),
+                                    currencySymbol,
+                                  )
+                                : row.status === 'missed'
+                                  ? formatCurrency(0, currencySymbol)
+                                  : row.status === 'prestart'
+                                    ? '—'
+                                    : formatCurrency(row.expectedAmount, currencySymbol)}
+                          </span>
 
-                      {(row.status === 'paid' ||
-                        row.status === 'overpaid' ||
-                        row.status === 'excused' ||
-                        row.status === 'waived') && (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              onOpenPaymentModal(
-                                loan,
-                                row.date,
-                                row.status === 'excused' ? 'excused' : 'paid',
-                              )
-                            }
-                            className="rounded-md border border-border-subtle p-1 text-ink-secondary hover:text-ink"
-                            title="Edit entry"
-                          >
-                            <Edit3 className="h-2.5 w-2.5" />
-                          </button>
-                          {row.entries.length === 1 && (
-                            <button
-                              type="button"
-                              onClick={() => onDeletePaymentEntry(loan, row.entries[0].id)}
-                              className="rounded-md border border-border-subtle p-1 text-ink-muted hover:border-rose-200 hover:bg-rose-soft hover:text-rose-accent"
-                              title="Delete entry"
-                            >
-                              <Trash2 className="h-2.5 w-2.5" />
-                            </button>
+                          {(row.status === 'missed' ||
+                            row.status === 'pending' ||
+                            row.status === 'partial' ||
+                            row.status === 'prestart') && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onQuickMarkPaid(loan, row.date);
+                                }}
+                                className="rounded-md bg-jade-soft px-2 py-0.5 text-[10px] font-semibold text-jade hover:bg-jade hover:text-white"
+                              >
+                                Paid
+                              </button>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onOpenPaymentModal(loan, row.date);
+                                }}
+                                className="rounded-md border border-border-subtle px-1 py-0.5 text-ink-secondary hover:text-ink"
+                                title="Record custom amount"
+                              >
+                                <MoreHorizontal className="h-3 w-3" />
+                              </button>
+                            </>
                           )}
-                        </>
+
+                          {(row.status === 'paid' ||
+                            row.status === 'overpaid' ||
+                            row.status === 'waived') && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onOpenPaymentModal(loan, row.date);
+                                }}
+                                className="rounded-md border border-border-subtle p-1 text-ink-secondary hover:text-ink"
+                                title="Edit entry"
+                              >
+                                <Edit3 className="h-2.5 w-2.5" />
+                              </button>
+                              {row.entries.length === 1 && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onDeletePaymentEntry(loan, row.entries[0].id);
+                                  }}
+                                  className="rounded-md border border-border-subtle p-1 text-ink-muted hover:border-rose-200 hover:bg-rose-soft hover:text-rose-accent"
+                                  title="Delete entry"
+                                >
+                                  <Trash2 className="h-2.5 w-2.5" />
+                                </button>
+                              )}
+                            </>
+                          )}
+                        </div>
+                      </div>
+
+                      {isRowExpanded && (
+                        <div className="space-y-1.5 border-t border-border-subtle/70 bg-canvas/60 px-3 py-2 text-[11px] text-ink-secondary tabular-nums">
+                          {row.isLate && row.settledBy && row.settledBy.length > 0 && (
+                            <div>
+                              <span className="font-semibold text-amber-accent">Late</span> ·{' '}
+                              Received on{' '}
+                              {row.settledBy.map((s, idx) => (
+                                <span key={`${s.date}-${idx}`}>
+                                  {idx > 0 ? ', ' : ''}
+                                  <span className="font-semibold text-ink">
+                                    {formatDisplayDate(s.date, { omitYear: true })}
+                                  </span>{' '}
+                                  ({formatCurrency(s.amount, currencySymbol)} ·{' '}
+                                  {s.source === 'manual' ? 'CASH' : s.source.toUpperCase()})
+                                </span>
+                              ))}
+                            </div>
+                          )}
+
+                          {row.isCatchup && row.coveredDays && row.coveredDays.length > 0 && (
+                            <div>
+                              <span className="font-semibold text-ink">
+                                {formatCurrency(row.directPaidAmount, currencySymbol)}
+                              </span>{' '}
+                              received · covers{' '}
+                              {row.coveredDays.map((c, idx) => (
+                                <span key={c.date}>
+                                  {idx > 0 ? ' + ' : ''}
+                                  <span className="font-semibold text-ink">
+                                    {formatDisplayDate(c.date, { omitYear: true })}
+                                  </span>{' '}
+                                  ({formatCurrency(c.amount, currencySymbol)}, Late)
+                                </span>
+                              ))}
+                              {ownCoveredAmount > 0 && (
+                                <>
+                                  {' + '}
+                                  <span className="font-semibold text-ink">
+                                    {formatDisplayDate(row.date, { omitYear: true })}
+                                  </span>{' '}
+                                  ({formatCurrency(ownCoveredAmount, currencySymbol)})
+                                </>
+                              )}
+                              {(row.extraAmount ?? 0) > 0.01 && (
+                                <>
+                                  {' + '}
+                                  <span className="font-semibold text-indigo-accent">
+                                    Extra {formatCurrency(row.extraAmount ?? 0, currencySymbol)}
+                                  </span>
+                                </>
+                              )}
+                            </div>
+                          )}
+
+                          {!row.isCatchup && (row.extraAmount ?? 0) > 0.01 && (
+                            <div>
+                              <span className="font-semibold text-ink">
+                                {formatCurrency(row.directPaidAmount, currencySymbol)}
+                              </span>{' '}
+                              received · {formatCurrency(row.expectedAmount, currencySymbol)} due
+                              {' + '}
+                              <span className="font-semibold text-indigo-accent">
+                                Extra {formatCurrency(row.extraAmount ?? 0, currencySymbol)}
+                              </span>
+                            </div>
+                          )}
+
+                          {row.entries.length > 0 && (
+                            <ul className="space-y-1">
+                              {row.entries.map((entry) => {
+                                const srcLabel =
+                                  entry.source === 'manual'
+                                    ? 'CASH'
+                                    : entry.source.toUpperCase();
+                                const isPaid = entry.status === 'paid';
+                                const isWaived = entry.status === 'waived';
+                                return (
+                                  <li
+                                    key={entry.id}
+                                    className="flex items-center justify-between gap-2 rounded-lg bg-surface px-2 py-1 text-[10px]"
+                                  >
+                                    <div className="min-w-0 truncate">
+                                      <span className="rounded bg-surface-muted px-1 py-px font-mono text-[9px] text-ink-secondary">
+                                        {srcLabel}
+                                      </span>
+                                      <span className="ml-1.5 font-semibold text-ink">
+                                        {isWaived
+                                          ? `Waived ${formatCurrency(entry.amount, currencySymbol)}`
+                                          : isPaid
+                                            ? formatCurrency(entry.amount, currencySymbol)
+                                            : 'Legacy entry'}
+                                      </span>
+                                      {entry.note && (
+                                        <span className="ml-1.5 text-ink-muted">{entry.note}</span>
+                                      )}
+                                    </div>
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        onDeletePaymentEntry(loan, entry.id);
+                                      }}
+                                      className="rounded p-0.5 text-ink-muted hover:bg-rose-soft hover:text-rose-accent"
+                                      title="Delete entry"
+                                    >
+                                      <Trash2 className="h-3 w-3" />
+                                    </button>
+                                  </li>
+                                );
+                              })}
+                            </ul>
+                          )}
+
+                          {row.shortfall > 0 && row.status !== 'prestart' && (
+                            <div className="flex items-center justify-between gap-2">
+                              <span>
+                                Shortfall{' '}
+                                <span className="font-semibold text-rose-accent">
+                                  {formatCurrency(row.shortfall, currencySymbol)}
+                                </span>
+                              </span>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onOpenPaymentModal(loan, row.date);
+                                }}
+                                className="text-[10px] font-semibold text-jade hover:underline"
+                              >
+                                Record payment
+                              </button>
+                            </div>
+                          )}
+
+                          {!row.isLate &&
+                            !row.isCatchup &&
+                            (row.extraAmount ?? 0) <= 0.01 &&
+                            row.entries.length === 0 &&
+                            row.shortfall <= 0 && (
+                              <div className="text-[10px] text-ink-muted">No entries for this day.</div>
+                            )}
+                        </div>
                       )}
-                    </div>
-                  </li>
-                ))}
+                    </li>
+                  );
+                })}
               </ul>
 
               {/* Compact centered Show more (+5 per click) / Show less bar */}
@@ -711,7 +900,7 @@ export function LoanCard({
               <div className="flex shrink-0 items-center gap-1">
                 <button
                   type="button"
-                  onClick={() => onOpenPaymentModal(loan, todayDateISO, 'paid')}
+                  onClick={() => onOpenPaymentModal(loan, todayDateISO)}
                   className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-jade px-2 py-1.5 text-[11px] font-semibold text-white hover:bg-jade-hover"
                 >
                   <Plus className="h-3 w-3" /> Payment

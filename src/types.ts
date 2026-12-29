@@ -1,6 +1,6 @@
 export type LoanStatus = 'active' | 'completed' | 'archived';
 
-export type PaymentStatus = 'paid' | 'excused' | 'waived';
+export type PaymentStatus = 'paid' | 'waived';
 
 export type PaymentSource = 'manual' | 'sms' | 'csv';
 
@@ -8,7 +8,7 @@ export interface PaymentEntry {
   id: string;
   /** YYYY-MM-DD */
   date: string;
-  /** Actual cash received (0 when status === 'excused') */
+  /** Actual cash received */
   amount: number;
   status: PaymentStatus;
   source: PaymentSource;
@@ -64,16 +64,31 @@ export type DayRowStatus =
   | 'overpaid'
   | 'partial'
   | 'missed'
-  | 'excused'
   | 'waived'
   | 'pending'
   | 'prestart';
+
+export interface SettledByEntry {
+  /** YYYY-MM-DD on which the catch-up payment was received */
+  date: string;
+  amount: number;
+  source: PaymentSource;
+}
+
+export interface CoveredDayEntry {
+  /** Earlier YYYY-MM-DD settled (fully or partially) by this day's payment */
+  date: string;
+  amount: number;
+}
 
 export interface DayLedgerEntry {
   date: string;
   status: DayRowStatus;
   expectedAmount: number;
+  /** Allocated amount covering this day (includes catch-up allocations from later days) */
   paidAmount: number;
+  /** Actual cash received directly on this date */
+  directPaidAmount: number;
   shortfall: number;
   principalComponent: number;
   interestComponent: number;
@@ -82,6 +97,16 @@ export interface DayLedgerEntry {
   isYesterday: boolean;
   daysAgo: number;
   dayIndex: number;
+  /** True when any portion of this day was paid by a later catch-up payment */
+  isLate?: boolean;
+  /** True when surplus cash received on this day covered earlier missed/partial day(s) */
+  isCatchup?: boolean;
+  /** Dates on which catch-up payments for this Late day were received */
+  settledBy?: SettledByEntry[];
+  /** Earlier missed/partial dates covered by this Catch-up day's payment */
+  coveredDays?: CoveredDayEntry[];
+  /** Advance surplus remaining after covering this day's due and all prior missed days */
+  extraAmount?: number;
 }
 
 export interface LoanMetrics {
@@ -118,8 +143,6 @@ export interface LoanMetrics {
   progressPercent: number;
 
   missedDaysCount: number;
-  excusedDaysCount: number;
-  totalSkippedDaysCount: number;
   /** Missed days inside the current calendar month */
   missedThisMonth: number;
   /** Total allowed grace days across original tenure + flexible bonus */

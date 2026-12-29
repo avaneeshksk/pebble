@@ -153,10 +153,10 @@ export function LoanCard({
   const remainingCount = Math.max(0, filteredLedger.length - visibleRows.length);
   const nextBatch = Math.min(5, remainingCount);
 
-  const principalReceivedPct =
-    loan.totalRepayable > 0 ? (metrics.principalReceived / loan.totalRepayable) * 100 : 0;
-  const interestReceivedPct =
-    loan.totalRepayable > 0 ? (metrics.interestReceived / loan.totalRepayable) * 100 : 0;
+  const collectedPct =
+    loan.totalRepayable > 0
+      ? Math.min(100, Math.max(0, (metrics.totalReceived / loan.totalRepayable) * 100))
+      : 0;
 
   const shiftBadge =
     metrics.tenureShiftDays > 0
@@ -307,16 +307,10 @@ export function LoanCard({
               </span>
             </span>
           </div>
-          <div className="mt-1 flex h-1.5 w-full overflow-hidden rounded-full bg-surface-muted">
+          <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-surface-muted">
             <div
-              className="h-full bg-indigo-accent transition-all duration-500"
-              style={{ width: `${Math.min(100, principalReceivedPct)}%` }}
-            />
-            <div
-              className="h-full bg-jade-mid transition-all duration-500"
-              style={{
-                width: `${Math.min(100 - principalReceivedPct, interestReceivedPct)}%`,
-              }}
+              className="h-full rounded-full bg-jade transition-all duration-500"
+              style={{ width: `${collectedPct}%` }}
             />
           </div>
         </div>

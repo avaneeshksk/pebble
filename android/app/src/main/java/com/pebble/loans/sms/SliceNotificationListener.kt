@@ -3,9 +3,14 @@ package com.pebble.loans.sms
 import android.app.Notification
 import android.content.ComponentName
 import android.content.Context
+import android.content.pm.ApplicationInfo
+import android.os.Build
+import android.os.Bundle
+import android.os.PowerManager
 import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
+import com.pebble.loans.data.ActivityLogStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -15,6 +20,7 @@ import kotlinx.coroutines.launch
 import java.util.Locale
 
 data class SliceAlert(
+    val key: String,
     val body: String,
     val timestampMs: Long,
 )
@@ -34,13 +40,9 @@ class SliceNotificationListener : NotificationListenerService() {
         instance = this
         // Immediately check any slice notifications already sitting in the drawer.
         serviceScope.launch {
-            val existing = try {
-                activeNotifications ?: emptyArray()
-            } catch (_: Exception) {
-                emptyArray()
-            }
-            for (sbn in existing) {
-                handleNotification(sbn)
+            val alerts = getActiveSliceAlerts()
+            for (alert in alerts) {
+                handleAlert(alert)
             }
         }
     }
@@ -58,10 +60,38 @@ class SliceNotificationListener : NotificationListenerService() {
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         if (sbn == null) return
+        val pkg = sbn.packageName ?: return
+        if (pkg == packageName) return
+        val notification = sbn.notification ?: return
+        if (!isSlicePackage(pkg, notification)) return
+
+        // Extract immediately before waiting so swiping the notification away doesn't lose its text.
+        val isSummary = (notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0
+        if (isSummary && hasNonSummarySliceChild(pkg, sbn.key)) return
+        val alert = extractSliceAlert(sbn, allowGroupSummary = true) ?: return
+
+        val wakeLock = try {
+            val pm = applicationContext.getSystemService(Context.POWER_SERVICE) as PowerManager
+            pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "pebble:slice_alert").apply {
+                setReferenceCounted(false)
+                acquire(WAKE_LOCK_TIMEOUT_MS)
+            }
+        } catch (_: Exception) {
+            null
+        }
+
         serviceScope.launch {
-            // Give carrier SMS a short head start so SMS is always prioritized over slice.
-            delay(LIVE_SMS_GRACE_MS)
-            handleNotification(sbn)
+            try {
+                // Give carrier SMS a short head start so SMS is always prioritized over slice.
+                delay(LIVE_SMS_GRACE_MS)
+                handleAlert(alert)
+            } finally {
+                try {
+                    if (wakeLock?.isHeld == true) wakeLock.release()
+                } catch (_: Exception) {
+                    // ignore
+                }
+            }
         }
     }
 
@@ -71,74 +101,189 @@ class SliceNotificationListener : NotificationListenerService() {
         } catch (_: Exception) {
             return emptyList()
         }
+        val sliceSbns = current.filter { sbn ->
+            val pkg = sbn.packageName ?: return@filter false
+            if (pkg == packageName) return@filter false
+            val notif = sbn.notification ?: return@filter false
+            isSlicePackage(pkg, notif)
+        }
+        val nonSummaryPkgs = sliceSbns
+            .filter { ((it.notification?.flags ?: 0) and Notification.FLAG_GROUP_SUMMARY) == 0 }
+            .mapNotNull { it.packageName }
+            .toSet()
+
         val alerts = mutableListOf<SliceAlert>()
-        for (sbn in current) {
-            val alert = extractSliceAlert(sbn) ?: continue
+        for (sbn in sliceSbns) {
+            val isSummary = ((sbn.notification?.flags ?: 0) and Notification.FLAG_GROUP_SUMMARY) != 0
+            if (isSummary && nonSummaryPkgs.contains(sbn.packageName)) continue
+            val alert = extractSliceAlert(sbn, allowGroupSummary = true) ?: continue
             alerts.add(alert)
         }
         return alerts.sortedByDescending { it.timestampMs }
     }
 
-    private suspend fun handleNotification(sbn: StatusBarNotification) {
-        val alert = extractSliceAlert(sbn) ?: return
-        val fingerprint = "${sbn.key}|${alert.body.hashCode()}"
+    private suspend fun handleAlert(alert: SliceAlert) {
+        val fingerprint = "${alert.key}|${alert.body.hashCode()}"
         if (wasRecentlyProcessed(applicationContext, fingerprint)) return
-        markProcessed(applicationContext, fingerprint)
-        AlertProcessor.processAndNotify(
-            context = applicationContext,
-            body = alert.body,
-            sender = "slice",
-            timestampMs = alert.timestampMs,
-            sourceTag = "slice",
-        )
+        val shouldMarkDone = try {
+            AlertProcessor.processAndNotify(
+                context = applicationContext,
+                body = alert.body,
+                sender = "slice",
+                timestampMs = alert.timestampMs,
+                sourceTag = "slice",
+            )
+        } catch (e: Exception) {
+            ActivityLogStore.append(
+                applicationContext,
+                "Error (slice): ${(e.message ?: "unexpected").take(80)}",
+            )
+            false
+        }
+        // Only suppress for 7 days once we reached a terminal outcome so transient failures retry.
+        if (shouldMarkDone) {
+            markProcessed(applicationContext, fingerprint)
+        }
     }
 
-    private fun extractSliceAlert(sbn: StatusBarNotification): SliceAlert? {
+    private fun hasNonSummarySliceChild(pkg: String, summaryKey: String): Boolean {
+        val current = try {
+            activeNotifications ?: return false
+        } catch (_: Exception) {
+            return false
+        }
+        return current.any { other ->
+            other.packageName == pkg &&
+                other.key != summaryKey &&
+                ((other.notification?.flags ?: 0) and Notification.FLAG_GROUP_SUMMARY) == 0
+        }
+    }
+
+    private fun extractSliceAlert(
+        sbn: StatusBarNotification,
+        allowGroupSummary: Boolean = false,
+    ): SliceAlert? {
         val pkg = sbn.packageName ?: return null
         if (pkg == packageName) return null
         val notification = sbn.notification ?: return null
-        if ((notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return null
-        if (!isSlicePackage(pkg)) return null
+        if (!allowGroupSummary && (notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return null
+        if (!isSlicePackage(pkg, notification)) return null
 
-        val extras = notification.extras ?: return null
-        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
-        val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.trim().orEmpty()
-        val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
-        val subText = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()?.trim().orEmpty()
-
+        val extras = notification.extras ?: Bundle.EMPTY
         val parts = mutableListOf<String>()
-        if (title.isNotEmpty()) parts.add(title)
-        val mainBody = if (bigText.length >= text.length) bigText else text
-        if (mainBody.isNotEmpty() && parts.none { it.contains(mainBody, ignoreCase = true) }) {
-            parts.add(mainBody)
+
+        fun addPart(raw: CharSequence?) {
+            val clean = raw?.toString()?.replace(Regex("[\\s\\u00A0]+"), " ")?.trim().orEmpty()
+            if (clean.isEmpty()) return
+            if (parts.none { it.contains(clean, ignoreCase = true) }) {
+                parts.add(clean)
+            }
         }
-        if (subText.isNotEmpty() && parts.none { it.contains(subText, ignoreCase = true) }) {
-            parts.add(subText)
+
+        val title = extras.getCharSequence(Notification.EXTRA_TITLE)
+        val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)
+        val text = extras.getCharSequence(Notification.EXTRA_TEXT)
+        val subText = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)
+
+        addPart(title)
+        val bigLen = bigText?.length ?: 0
+        val txtLen = text?.length ?: 0
+        addPart(if (bigLen >= txtLen) bigText else text)
+
+        // InboxStyle notifications store individual alerts in EXTRA_TEXT_LINES
+        val lines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
+        if (lines != null) {
+            for (line in lines) addPart(line)
         }
+
+        // MessagingStyle notifications store bundles in EXTRA_MESSAGES
+        val rawMessages = getParcelableArrayCompat(extras, Notification.EXTRA_MESSAGES)
+        if (rawMessages != null) {
+            for (msg in rawMessages) {
+                val bundle = msg as? Bundle ?: continue
+                val sender = bundle.getCharSequence("sender")?.toString()?.trim().orEmpty()
+                val msgText = bundle.getCharSequence("text")?.toString()?.trim().orEmpty()
+                if (msgText.isNotEmpty()) {
+                    addPart(if (sender.isNotEmpty() && !msgText.contains(sender, ignoreCase = true)) "$sender: $msgText" else msgText)
+                }
+            }
+        }
+
+        addPart(subText)
+        if (parts.isEmpty()) addPart(notification.tickerText)
+
         val combined = parts.joinToString(". ").trim()
         if (combined.isEmpty()) return null
 
         val ts = if (sbn.postTime > 0L) sbn.postTime else System.currentTimeMillis()
-        return SliceAlert(body = combined, timestampMs = ts)
+        return SliceAlert(key = sbn.key, body = combined, timestampMs = ts)
     }
 
-    private fun isSlicePackage(pkg: String): Boolean {
+    @Suppress("DEPRECATION")
+    private fun getParcelableArrayCompat(extras: Bundle, key: String): Array<*>? {
+        return try {
+            extras.getParcelableArray(key)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun isSlicePackage(pkg: String, notification: Notification? = null): Boolean {
         val lower = pkg.lowercase(Locale.ROOT)
         if (lower == "indwin.c3.shareapp" ||
+            lower == "com.slice.nesfb.merchant" ||
+            lower.contains("indwin") ||
             lower.contains("sliceit") ||
             lower.contains("slicebank") ||
             lower.contains(".slice.") ||
-            lower.endsWith(".slice")
+            lower.endsWith(".slice") ||
+            lower.startsWith("slice.") ||
+            lower.contains("nesfb")
         ) {
             return true
         }
+
+        val extras = notification?.extras
+        val substName = extras?.getCharSequence("android.substName")?.toString()?.trim()?.lowercase(Locale.ROOT)
+        if (substName != null && isSliceLabel(substName)) return true
+
+        val embeddedAppInfo = try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                extras?.getParcelable("android.appInfo", ApplicationInfo::class.java)
+            } else {
+                extras?.getParcelable("android.appInfo") as? ApplicationInfo
+            }
+        } catch (_: Exception) {
+            null
+        }
+        if (embeddedAppInfo != null) {
+            val embeddedLabel = try {
+                packageManager.getApplicationLabel(embeddedAppInfo).toString().trim().lowercase(Locale.ROOT)
+            } catch (_: Exception) {
+                ""
+            }
+            if (isSliceLabel(embeddedLabel)) return true
+        }
+
         return try {
             val appInfo = packageManager.getApplicationInfo(pkg, 0)
             val label = packageManager.getApplicationLabel(appInfo).toString().trim().lowercase(Locale.ROOT)
-            label == "slice" || label.startsWith("slice ")
+            isSliceLabel(label)
         } catch (_: Exception) {
             false
         }
+    }
+
+    private fun isSliceLabel(label: String): Boolean {
+        if (label.isEmpty()) return false
+        return label == "slice" ||
+            label.startsWith("slice ") ||
+            label.startsWith("slice-") ||
+            label.startsWith("slice:") ||
+            label.contains("slice bank") ||
+            label.contains("slice upi") ||
+            label.contains("slice business")
     }
 
     private fun wasRecentlyProcessed(context: Context, fingerprint: String): Boolean {
@@ -163,7 +308,8 @@ class SliceNotificationListener : NotificationListenerService() {
     companion object {
         private const val SEEN_PREFS = "pebble_slice_notif_seen"
         private const val SEEN_TTL_MS = 7L * 24L * 60L * 60L * 1000L
-        private const val LIVE_SMS_GRACE_MS = 10_000L
+        private const val LIVE_SMS_GRACE_MS = 5_000L
+        private const val WAKE_LOCK_TIMEOUT_MS = 15_000L
 
         @Volatile
         var instance: SliceNotificationListener? = null
@@ -175,6 +321,16 @@ class SliceNotificationListener : NotificationListenerService() {
             ) ?: return false
             val expected = ComponentName(context, SliceNotificationListener::class.java).flattenToString()
             return flat.split(':').any { it.equals(expected, ignoreCase = true) }
+        }
+
+        fun rebindIfNeeded(context: Context) {
+            if (isEnabled(context) && instance == null) {
+                try {
+                    requestRebind(ComponentName(context, SliceNotificationListener::class.java))
+                } catch (_: Exception) {
+                    // ignore
+                }
+            }
         }
     }
 }

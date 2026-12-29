@@ -15,14 +15,20 @@ import kotlin.math.abs
  */
 object AlertProcessor {
 
+    /**
+     * Processes an incoming SMS or slice alert.
+     * Returns true when the alert reached a terminal state (Logged, Duplicate, Unmatched, or Ignored)
+     * and false when it should be retried later (Error or NotSignedIn).
+     */
     suspend fun processAndNotify(
         context: Context,
         body: String,
         sender: String,
         timestampMs: Long,
         sourceTag: String = "SMS",
-    ) {
-        when (val result = FirestoreSync.processIncomingSms(body, sender, timestampMs, sourceTag)) {
+    ): Boolean {
+        val isSlice = sourceTag.equals("slice", ignoreCase = true)
+        return when (val result = FirestoreSync.processIncomingSms(body, sender, timestampMs, sourceTag)) {
             is AutoLogResult.Logged -> {
                 val amtText = formatAmt(result.amount)
                 val suffix = if (result.splitCount > 1) " (split ×${result.splitCount})" else ""
@@ -38,15 +44,16 @@ object AlertProcessor {
                     result.learnedNewKey,
                     result.splitCount,
                 )
+                true
             }
 
             is AutoLogResult.Unmatched -> {
-                if (sourceTag.equals("slice", ignoreCase = true) && hasMatchingCreditSmsInInbox(context, result)) {
+                if (isSlice && hasMatchingCreditSmsInInbox(context, result)) {
                     ActivityLogStore.append(
                         context,
                         "Skipped slice ${formatAmt(result.amount)} (SMS present)",
                     )
-                    return
+                    return true
                 }
                 val amtText = formatAmt(result.amount)
                 ActivityLogStore.append(
@@ -54,6 +61,7 @@ object AlertProcessor {
                     "Unmatched $sourceTag credit $amtText (${result.hint.ifBlank { result.date }})",
                 )
                 NotificationHelper.showUnmatched(context, result.amount, result.hint)
+                true
             }
 
             is AutoLogResult.Duplicate -> {
@@ -61,13 +69,29 @@ object AlertProcessor {
                     context,
                     "Skipped duplicate $sourceTag ${formatAmt(result.amount)} (${result.borrowerName})",
                 )
+                true
             }
 
             is AutoLogResult.Error -> {
-                ActivityLogStore.append(context, "Could not process $sourceTag alert")
+                val reason = result.message.take(80).ifBlank { "unknown error" }
+                ActivityLogStore.append(context, "Error ($sourceTag): $reason")
+                false
             }
 
-            AutoLogResult.Ignored, AutoLogResult.NotSignedIn -> Unit
+            AutoLogResult.Ignored -> {
+                if (isSlice && body.contains(Regex("₹|rs\\.?|inr", RegexOption.IGNORE_CASE))) {
+                    val snippet = body.replace(Regex("\\s+"), " ").trim().take(72)
+                    ActivityLogStore.append(context, "Ignored slice: $snippet")
+                }
+                true
+            }
+
+            AutoLogResult.NotSignedIn -> {
+                if (isSlice) {
+                    ActivityLogStore.append(context, "Deferred slice alert (not signed in)")
+                }
+                false
+            }
         }
     }
 
@@ -86,8 +110,9 @@ object AlertProcessor {
                 sms.date == unmatched.date && abs(smsAmt - unmatched.amount) < 0.01 && (
                     (unmatched.ref.length >= 6 && sms.ref.equals(unmatched.ref, ignoreCase = true)) ||
                         (unmatched.vpaHint.isNotBlank() && sms.vpaHint.equals(unmatched.vpaHint, ignoreCase = true)) ||
-                        (unmatched.senderHint.isNotBlank() && sms.senderHint.contains(unmatched.senderHint, ignoreCase = true)) ||
-                        (sms.senderHint.isNotBlank() && unmatched.senderHint.contains(sms.senderHint, ignoreCase = true))
+                        (unmatched.senderHint.length >= 3 && sms.senderHint.length >= 3 &&
+                            (sms.senderHint.contains(unmatched.senderHint, ignoreCase = true) ||
+                                unmatched.senderHint.contains(sms.senderHint, ignoreCase = true)))
                     )
             }
         } catch (_: Exception) {

@@ -1,17 +1,13 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
-  AlertTriangle,
   BatteryCharging,
-  CheckCircle2,
-  KeyRound,
+  Check,
   MessageSquareText,
   RefreshCw,
-  ShieldAlert,
-  Smartphone,
   X,
 } from 'lucide-react';
 import { Loan, ParsedSmsCandidate } from '../types';
-import { addDays, formatDisplayDate, getTodayISO } from '../lib/date';
+import { addDays, getTodayISO } from '../lib/date';
 import { computeLoanMetrics, formatCurrency, generateId } from '../lib/loanMath';
 import {
   NativeAutoSyncState,
@@ -63,6 +59,7 @@ export function SmsImportModal({
   const [scanning, setScanning] = useState(false);
   const [scanError, setScanError] = useState('');
   const [showLog, setShowLog] = useState(false);
+  const [showPaste, setShowPaste] = useState(() => !isNative || Boolean(initialText.trim()));
 
   const [rawText, setRawText] = useState(initialText);
   const [candidates, setCandidates] = useState<ParsedSmsCandidate[]>([]);
@@ -113,18 +110,18 @@ export function SmsImportModal({
             matchedLoanId,
             matchConfidence: forcedLoanId ? 'high' : confidence,
             matchReason: forcedLoanId
-              ? 'Selected for this loan'
+              ? 'Selected'
               : it.senderAddress === 'slice'
-                ? `slice alert · ${it.reason}`
+                ? 'slice'
                 : it.reason,
             isDuplicate: it.isDuplicate,
-            duplicateReason: it.isDuplicate ? 'Already logged' : '',
+            duplicateReason: it.isDuplicate ? 'Logged' : '',
             selected: !it.isDuplicate && Boolean(matchedLoanId && it.amount && direction !== 'debit'),
           };
         });
         setCandidates(converted);
         if (converted.length === 0) {
-          setScanError('No bank credit SMS or slice notifications found.');
+          setScanError('No credit SMS or slice alerts found.');
         }
       } catch {
         setScanError('Could not read scanned alerts.');
@@ -135,7 +132,7 @@ export function SmsImportModal({
       setScanError(message || 'Scan failed.');
     };
 
-    // Auto-run inbox + slice notification scan immediately when opening the modal inside Android.
+    // Auto-run inbox + slice notification scan immediately when opening inside Android.
     const current = getNativeAutoSyncState();
     setNativeState(current);
     if ((current?.hasSmsPermission || current?.hasNotificationListenerAccess) && !initialText.trim()) {
@@ -161,8 +158,8 @@ export function SmsImportModal({
     );
   }, [rawText, loans, forcedLoanId, todayISO, globalCutoffTime, isNative]);
 
-  const last3DaysGaps = useMemo(() => {
-    const gaps: Array<{ loan: Loan; date: string; status: string; amountDue: number }> = [];
+  const pendingLast3Count = useMemo(() => {
+    let count = 0;
     const targetLoans = forcedLoanId
       ? activeLoans.filter((l) => l.id === forcedLoanId)
       : activeLoans;
@@ -172,16 +169,11 @@ export function SmsImportModal({
       if (metrics.isCompletedByPayment) continue;
       for (const row of metrics.ledger.slice(0, 3)) {
         if (row.status === 'missed' || row.status === 'pending' || row.status === 'partial') {
-          gaps.push({
-            loan,
-            date: row.date,
-            status: row.status,
-            amountDue: row.shortfall,
-          });
+          count += 1;
         }
       }
     }
-    return gaps;
+    return count;
   }, [activeLoans, forcedLoanId, todayISO]);
 
   const forcedLoan = forcedLoanId ? loans.find((l) => l.id === forcedLoanId) : null;
@@ -195,7 +187,7 @@ export function SmsImportModal({
   const readyItems = visibleCandidates.filter(
     (c) => c.selected && c.matchedLoanId && c.amount !== null && c.amount > 0,
   );
-  const duplicateCount = visibleCandidates.filter((c) => c.isDuplicate).length;
+  const readyTotal = readyItems.reduce((sum, i) => sum + (i.amount ?? 0), 0);
 
   function updateCandidate(id: string, patch: Partial<ParsedSmsCandidate>) {
     setCandidates((prev) =>
@@ -224,6 +216,7 @@ export function SmsImportModal({
     }> = [];
 
     for (const item of readyItems) {
+      const tag = item.matchReason === 'slice' ? 'slice' : 'UPI';
       if (item.allocations && item.allocations.length >= 2) {
         const pendingAllocs = item.allocations.filter((a) => !a.isDuplicate);
         for (const alloc of pendingAllocs) {
@@ -233,7 +226,7 @@ export function SmsImportModal({
             amount: alloc.amount,
             ref: item.ref,
             rawMessage: item.rawMessage,
-            note: `Split from ${formatCurrency(item.amount ?? alloc.amount, currencySymbol)} SMS`,
+            note: `Split from ${formatCurrency(item.amount ?? alloc.amount, currencySymbol)} ${tag}`,
             learnedKeys: getNewKeysForLoan(alloc.loanId, item.extractedKeys),
           });
         }
@@ -245,10 +238,10 @@ export function SmsImportModal({
           ref: item.ref,
           rawMessage: item.rawMessage,
           note: item.senderHint
-            ? `SMS · ${item.senderHint}`
+            ? `${tag} · ${item.senderHint}`
             : item.vpaHint
-              ? `SMS · ${item.vpaHint}`
-              : 'Bank SMS',
+              ? `${tag} · ${item.vpaHint}`
+              : tag,
           learnedKeys: getNewKeysForLoan(item.matchedLoanId, item.extractedKeys),
         });
       }
@@ -271,6 +264,8 @@ export function SmsImportModal({
   }
 
   const supportsSliceListener = Boolean(isNative && window.PebbleNative?.openNotificationAccessSettings);
+  const missingSms = Boolean(isNative && !nativeState?.hasSmsPermission);
+  const missingSlice = Boolean(supportsSliceListener && !nativeState?.hasNotificationListenerAccess);
 
   return (
     <div
@@ -281,305 +276,257 @@ export function SmsImportModal({
       onClick={onClose}
     >
       <div
-        className="animate-modal-in flex max-h-[92vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-border-subtle bg-surface shadow-2xl"
+        className="animate-modal-in flex max-h-[88vh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-border-subtle bg-surface shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between border-b border-border-subtle px-4 py-3.5 sm:px-5">
-          <div className="flex items-center gap-2.5">
-            <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-jade-soft text-jade">
-              <MessageSquareText className="h-4 w-4" />
+        {/* Clean compact header */}
+        <div className="flex items-center justify-between gap-2 border-b border-border-subtle px-4 py-3">
+          <div className="flex min-w-0 items-center gap-2">
+            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-jade-soft text-jade">
+              <MessageSquareText className="h-3.5 w-3.5" />
             </span>
-            <div>
-              <h2 id="sms-modal-title" className="text-sm sm:text-base font-bold text-ink">
-                {isNative ? 'SMS & slice Auto-Sync' : 'Check SMS & Bank Alerts'}
-              </h2>
-              <p className="text-[11px] text-ink-muted">
-                {forcedLoan
-                  ? `Assigning & learning keys for ${forcedLoan.borrowerName}`
-                  : isNative
-                    ? 'Auto-reads incoming credit SMS and slice payment notifications.'
-                    : 'Paste bank/UPI credit SMS to match loans & learn sender keys.'}
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-lg p-1.5 text-ink-muted transition hover:bg-surface-muted hover:text-ink"
-            aria-label="Close modal"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-
-        <div className="flex-1 space-y-3.5 overflow-y-auto p-4 sm:p-5 soft-scroll">
-          {/* Native Android Auto-Sync Control Panel (replaces separate bottom tab!) */}
-          {isNative && (
-            <div className="rounded-xl border border-border-subtle bg-canvas/70 p-3.5 space-y-2.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-2 text-xs font-bold">
-                  {nativeState?.hasSmsPermission ? (
-                    <span className="inline-flex items-center gap-1.5 text-jade">
-                      <CheckCircle2 className="h-4 w-4" /> SMS ON
-                    </span>
-                  ) : (
-                    <span className="inline-flex items-center gap-1.5 text-rose-accent">
-                      <ShieldAlert className="h-4 w-4" /> SMS off
-                    </span>
-                  )}
-                  {supportsSliceListener &&
-                    (nativeState?.hasNotificationListenerAccess ? (
-                      <span className="inline-flex items-center gap-1 rounded-full bg-jade-soft px-2 py-0.5 text-[10px] font-semibold text-jade">
-                        <CheckCircle2 className="h-3 w-3" /> slice ON
-                      </span>
-                    ) : (
-                      <span className="inline-flex items-center gap-1 rounded-full bg-amber-soft px-2 py-0.5 text-[10px] font-semibold text-amber-accent">
-                        slice off
-                      </span>
-                    ))}
-                </div>
-
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => window.PebbleNative?.openBatterySettings()}
-                    className="inline-flex items-center gap-1 rounded-lg border border-border-subtle bg-surface px-2 py-1 text-[10px] font-semibold text-ink-secondary hover:text-ink"
-                    title="Keep payment detection active in the background"
-                  >
-                    <BatteryCharging className="h-3 w-3" /> Keep active
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setShowLog((prev) => !prev)}
-                    className="rounded-lg border border-border-subtle bg-surface px-2 py-1 text-[10px] font-semibold text-ink-secondary hover:text-ink"
-                  >
-                    Log ({nativeState?.activityLog?.length ?? 0})
-                  </button>
-                </div>
-              </div>
-
-              <div className="flex flex-wrap gap-2">
-                {!nativeState?.hasSmsPermission ? (
-                  <button
-                    type="button"
-                    onClick={() => window.PebbleNative?.requestSmsPermissions()}
-                    className="flex-1 rounded-xl bg-jade px-3 py-2 text-xs font-semibold text-white hover:bg-jade-hover"
-                  >
-                    Allow SMS Reading
-                  </button>
-                ) : null}
-
-                {supportsSliceListener && !nativeState?.hasNotificationListenerAccess ? (
-                  <button
-                    type="button"
-                    onClick={() => window.PebbleNative?.openNotificationAccessSettings?.()}
-                    className="flex-1 rounded-xl border border-jade/30 bg-jade-soft px-3 py-2 text-xs font-semibold text-jade hover:bg-jade hover:text-white"
-                  >
-                    Enable slice Alerts
-                  </button>
-                ) : null}
-
+            <h2 id="sms-modal-title" className="truncate text-sm font-bold text-ink">
+              {forcedLoan ? forcedLoan.borrowerName : 'Alerts'}
+            </h2>
+            {isNative && (
+              <div className="flex items-center gap-1">
                 <button
                   type="button"
-                  disabled={scanning}
-                  onClick={handleScanNow}
-                  className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-jade px-3 py-2 text-xs font-semibold text-white hover:bg-jade-hover disabled:opacity-60"
+                  onClick={() => {
+                    if (missingSms) window.PebbleNative?.requestSmsPermissions();
+                  }}
+                  className={`inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-semibold transition ${
+                    missingSms
+                      ? 'bg-rose-soft text-rose-accent hover:opacity-85'
+                      : 'bg-jade-soft/70 text-jade'
+                  }`}
+                  title={missingSms ? 'Tap to allow SMS reading' : 'SMS auto-read active'}
                 >
-                  <RefreshCw className={`h-3.5 w-3.5 ${scanning ? 'animate-spin' : ''}`} />
-                  {scanning ? 'Scanning...' : 'Scan SMS & slice'}
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${missingSms ? 'bg-rose-accent' : 'bg-jade'}`}
+                  />
+                  SMS
+                </button>
+                {supportsSliceListener && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (missingSlice) window.PebbleNative?.openNotificationAccessSettings?.();
+                    }}
+                    className={`inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-semibold transition ${
+                      missingSlice
+                        ? 'bg-amber-soft text-amber-accent hover:opacity-85'
+                        : 'bg-jade-soft/70 text-jade'
+                    }`}
+                    title={
+                      missingSlice
+                        ? 'Tap to enable slice notification access'
+                        : 'slice notification listener active'
+                    }
+                  >
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full ${
+                        missingSlice ? 'bg-amber-accent' : 'bg-jade'
+                      }`}
+                    />
+                    slice
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1">
+            {isNative && (
+              <button
+                type="button"
+                disabled={scanning}
+                onClick={handleScanNow}
+                className="inline-flex items-center gap-1 rounded-lg border border-border-subtle bg-surface px-2.5 py-1 text-[11px] font-semibold text-ink transition hover:bg-surface-muted disabled:opacity-55"
+              >
+                <RefreshCw className={`h-3 w-3 ${scanning ? 'animate-spin' : ''}`} />
+                {scanning ? 'Scanning' : 'Scan'}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-lg p-1.5 text-ink-muted transition hover:bg-surface-muted hover:text-ink"
+              aria-label="Close modal"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+
+        {/* Body */}
+        <div className="flex-1 space-y-3 overflow-y-auto px-4 py-3 soft-scroll">
+          {/* Permission prompt strip — only rendered if a permission is actually off */}
+          {(missingSms || missingSlice) && (
+            <div className="flex flex-wrap items-center gap-2 rounded-xl bg-amber-soft/60 px-3 py-2 text-[11px] text-ink">
+              <span className="flex-1 min-w-[140px]">Enable access for auto-detection:</span>
+              {missingSms && (
+                <button
+                  type="button"
+                  onClick={() => window.PebbleNative?.requestSmsPermissions()}
+                  className="rounded-lg bg-jade px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-jade-hover"
+                >
+                  Allow SMS
+                </button>
+              )}
+              {missingSlice && (
+                <button
+                  type="button"
+                  onClick={() => window.PebbleNative?.openNotificationAccessSettings?.()}
+                  className="rounded-lg bg-amber-accent px-2.5 py-1 text-[11px] font-semibold text-white hover:opacity-90"
+                >
+                  Enable slice
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* Slim filter + tool row */}
+          <div className="flex items-center justify-between gap-2">
+            {candidates.length > 0 ? (
+              <div className="flex rounded-lg bg-surface-muted p-0.5 text-[10px] font-semibold">
+                {(
+                  [
+                    ['last3', '3d'],
+                    ['today', 'Today'],
+                    ['all', 'All'],
+                  ] as const
+                ).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => setDateWindow(key)}
+                    className={`rounded-md px-2 py-0.5 transition ${
+                      dateWindow === key
+                        ? 'bg-surface text-ink shadow-xs'
+                        : 'text-ink-secondary hover:text-ink'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <span className="text-[11px] text-ink-muted">
+                {scanning
+                  ? 'Scanning recent alerts...'
+                  : scanError
+                    ? scanError
+                    : pendingLast3Count > 0
+                      ? `${pendingLast3Count} due in last 3 days`
+                      : 'No new alerts'}
+              </span>
+            )}
+
+            <div className="flex items-center gap-2 text-[11px] font-semibold">
+              <button
+                type="button"
+                onClick={() => setShowPaste((prev) => !prev)}
+                className={`transition ${showPaste ? 'text-jade' : 'text-ink-muted hover:text-ink'}`}
+              >
+                Paste
+              </button>
+              {isNative && (
+                <button
+                  type="button"
+                  onClick={() => setShowLog((prev) => !prev)}
+                  className={`transition ${showLog ? 'text-jade' : 'text-ink-muted hover:text-ink'}`}
+                >
+                  Log{nativeState?.activityLog?.length ? ` (${nativeState.activityLog.length})` : ''}
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Collapsible activity log (Android only) */}
+          {isNative && showLog && (
+            <div className="rounded-xl border border-border-subtle bg-canvas/70 p-2.5 space-y-2">
+              <div className="flex items-center justify-between text-[10px] font-semibold text-ink-muted">
+                <span>Recent background events</span>
+                <button
+                  type="button"
+                  onClick={() => window.PebbleNative?.openBatterySettings()}
+                  className="inline-flex items-center gap-1 text-ink-secondary hover:text-ink"
+                >
+                  <BatteryCharging className="h-3 w-3" /> Battery settings
                 </button>
               </div>
-
-              {showLog && (
-                <div className="rounded-lg border border-border-subtle bg-surface p-2.5 text-[10px] font-mono text-ink-secondary max-h-32 overflow-y-auto soft-scroll">
-                  {nativeState?.activityLog && nativeState.activityLog.length > 0 ? (
-                    <ul className="space-y-1">
-                      {nativeState.activityLog.map((line, i) => (
-                        <li key={i}>{line}</li>
-                      ))}
-                    </ul>
-                  ) : (
-                    <span>No background SMS events yet.</span>
-                  )}
-                </div>
-              )}
-
-              {scanError && (
-                <p className="text-[11px] font-medium text-ink-muted">{scanError}</p>
-              )}
+              <div className="max-h-28 overflow-y-auto font-mono text-[10px] text-ink-secondary soft-scroll">
+                {nativeState?.activityLog && nativeState.activityLog.length > 0 ? (
+                  <ul className="space-y-1">
+                    {nativeState.activityLog.map((line, i) => (
+                      <li key={i}>{line}</li>
+                    ))}
+                  </ul>
+                ) : (
+                  <span>No events recorded yet.</span>
+                )}
+              </div>
             </div>
           )}
 
-          {/* Last 3 days unpaid check */}
-          {candidates.length === 0 && last3DaysGaps.length > 0 && (
-            <div className="rounded-xl border border-border-subtle bg-canvas/60 p-3">
-              <div className="flex items-center justify-between">
-                <h3 className="text-xs font-bold text-ink">
-                  Last 3 Days Pending ({formatDisplayDate(threeDaysAgoISO, { omitYear: true })} –{' '}
-                  {formatDisplayDate(todayISO, { omitYear: true })})
-                </h3>
-                <span className="rounded-full bg-amber-soft px-2 py-0.5 text-[10px] font-semibold text-amber-accent tabular-nums">
-                  {last3DaysGaps.length} due
-                </span>
-              </div>
-              <ul className="mt-2 divide-y divide-border-subtle rounded-lg border border-border-subtle bg-surface">
-                {last3DaysGaps.slice(0, 6).map((gap) => (
-                  <li
-                    key={`${gap.loan.id}_${gap.date}`}
-                    className="flex items-center justify-between gap-2 px-3 py-1.5 text-xs"
+          {/* Collapsible manual paste */}
+          {showPaste && (
+            <div>
+              <div className="relative">
+                <textarea
+                  rows={isNative ? 2 : 3}
+                  value={rawText}
+                  onChange={(e) => setRawText(e.target.value)}
+                  placeholder="Paste bank or UPI credit alert text..."
+                  className="w-full rounded-xl border border-border-subtle bg-canvas/40 p-2.5 text-xs leading-relaxed text-ink outline-none transition focus:border-jade focus:bg-surface focus:ring-2 focus:ring-jade/15"
+                />
+                {rawText && (
+                  <button
+                    type="button"
+                    onClick={() => setRawText('')}
+                    className="absolute right-2 top-2 rounded bg-surface px-1.5 py-0.5 text-[10px] font-semibold text-ink-muted hover:text-ink"
                   >
-                    <div className="min-w-0 truncate">
-                      <span className="font-semibold text-ink">{gap.loan.borrowerName}</span>
-                      <span className="ml-2 text-[10px] text-ink-muted">
-                        {gap.date === todayISO
-                          ? 'Today'
-                          : formatDisplayDate(gap.date, { omitYear: true })}
-                      </span>
-                    </div>
-                    <span
-                      className={`shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-semibold tabular-nums ${
-                        gap.status === 'missed'
-                          ? 'bg-rose-soft text-rose-accent'
-                          : 'bg-amber-soft text-amber-accent'
-                      }`}
-                    >
-                      {formatCurrency(gap.amountDue, currencySymbol)}
-                    </span>
-                  </li>
-                ))}
-              </ul>
+                    Clear
+                  </button>
+                )}
+              </div>
             </div>
           )}
 
-          {/* Parsed SMS Preview List */}
-          {candidates.length > 0 && (
-            <div className="space-y-2.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                  <span className="font-bold text-ink">
-                    {visibleCandidates.length} SMS
-                  </span>
-                  <span className="rounded-full bg-jade-soft px-2 py-0.5 text-[10px] font-semibold text-jade">
-                    {readyItems.length} ready
-                  </span>
-                  {duplicateCount > 0 && (
-                    <span className="rounded-full bg-amber-soft px-2 py-0.5 text-[10px] font-semibold text-amber-accent">
-                      {duplicateCount} logged
-                    </span>
-                  )}
-                </div>
+          {/* Simplified Alert List */}
+          {visibleCandidates.length > 0 && (
+            <ul className="divide-y divide-border-subtle overflow-hidden rounded-xl border border-border-subtle bg-surface">
+              {visibleCandidates.map((item) => {
+                const isDebit = item.direction === 'debit';
+                const isSlice = item.matchReason === 'slice';
+                return (
+                  <li
+                    key={item.id}
+                    className={`px-3 py-2.5 transition ${
+                      item.selected
+                        ? 'bg-jade-soft/20'
+                        : isDebit || item.isDuplicate
+                          ? 'bg-surface-muted/40 opacity-70'
+                          : 'bg-surface'
+                    }`}
+                  >
+                    <div className="flex items-start gap-2.5">
+                      <input
+                        type="checkbox"
+                        checked={item.selected}
+                        onChange={(e) =>
+                          updateCandidate(item.id, { selected: e.target.checked })
+                        }
+                        className="mt-1 h-4 w-4 shrink-0 rounded accent-jade"
+                        aria-label="Include this transaction"
+                      />
 
-                <div className="flex rounded-lg bg-surface-muted p-0.5 text-[10px] font-semibold">
-                  {(
-                    [
-                      ['last3', 'Last 3d'],
-                      ['today', 'Today'],
-                      ['all', 'All'],
-                    ] as const
-                  ).map(([key, label]) => (
-                    <button
-                      key={key}
-                      type="button"
-                      onClick={() => setDateWindow(key)}
-                      className={`rounded-md px-2 py-1 transition ${
-                        dateWindow === key
-                          ? 'bg-surface text-ink shadow-xs'
-                          : 'text-ink-secondary hover:text-ink'
-                      }`}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <ul className="space-y-2">
-                {visibleCandidates.map((item) => {
-                  const isDebit = item.direction === 'debit';
-                  const newKeys = getNewKeysForLoan(item.matchedLoanId, item.extractedKeys);
-                  return (
-                    <li
-                      key={item.id}
-                      className={`rounded-xl border p-3 transition ${
-                        item.selected
-                          ? 'border-jade/35 bg-jade-soft/18'
-                          : isDebit || item.isDuplicate
-                            ? 'border-border-subtle bg-surface-muted/45 opacity-75'
-                            : 'border-border-subtle bg-surface'
-                      }`}
-                    >
-                      <div className="flex items-start gap-2.5">
-                        <input
-                          type="checkbox"
-                          checked={item.selected}
-                          onChange={(e) =>
-                            updateCandidate(item.id, { selected: e.target.checked })
-                          }
-                          className="mt-1 h-4 w-4 rounded accent-jade"
-                          aria-label="Include this transaction"
-                        />
-
-                        <div className="min-w-0 flex-1 space-y-2">
-                          <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-semibold">
-                            {item.isDuplicate && (
-                              <span className="inline-flex items-center gap-1 rounded-full bg-amber-soft px-2 py-0.5 text-amber-accent">
-                                <AlertTriangle className="h-2.5 w-2.5" /> {item.duplicateReason}
-                              </span>
-                            )}
-                            {item.matchConfidence === 'high' && (
-                              <span className="inline-flex items-center gap-1 rounded-full bg-jade-soft px-2 py-0.5 text-jade">
-                                <CheckCircle2 className="h-2.5 w-2.5" /> {item.matchReason}
-                              </span>
-                            )}
-                            {item.matchConfidence === 'medium' && (
-                              <span className="rounded-full bg-indigo-soft px-2 py-0.5 text-indigo-accent">
-                                {item.matchReason}
-                              </span>
-                            )}
-                            {item.matchConfidence === 'none' && !isDebit && (
-                              <span className="rounded-full bg-surface-muted px-2 py-0.5 text-ink-muted">
-                                Unmatched — assign to learn key
-                              </span>
-                            )}
-                            {!isDebit && newKeys.length > 0 && (
-                              <span className="inline-flex items-center gap-1 rounded-full border border-jade/25 bg-surface px-1.5 py-0.5 font-mono text-[9px] text-jade">
-                                <KeyRound className="h-2.5 w-2.5" />
-                                Learn: {newKeys[0]}
-                              </span>
-                            )}
-                          </div>
-
-                          <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-12">
-                            <select
-                              value={item.matchedLoanId ?? ''}
-                              onChange={(e) => {
-                                if (e.target.value === '__new_loan__') {
-                                  if (onRequestNewLoanFromSms) {
-                                    onClose();
-                                    onRequestNewLoanFromSms(item);
-                                  }
-                                  return;
-                                }
-                                const loanId = e.target.value || null;
-                                updateCandidate(item.id, {
-                                  matchedLoanId: loanId,
-                                  selected: Boolean(loanId && item.amount && !isDebit),
-                                });
-                              }}
-                              className="rounded-lg border border-border-subtle bg-surface px-2 py-1.5 text-xs font-medium text-ink outline-none focus:border-jade sm:col-span-5"
-                            >
-                              <option value="">— Select loan —</option>
-                              {onRequestNewLoanFromSms && !isDebit && (
-                                <option value="__new_loan__">+ New Loan</option>
-                              )}
-                              {activeLoans.map((loan) => (
-                                <option key={loan.id} value={loan.id}>
-                                  {loan.borrowerName} (
-                                  {formatCurrency(loan.dailyInstallment, currencySymbol)}/d)
-                                </option>
-                              ))}
-                            </select>
-
+                      <div className="min-w-0 flex-1 space-y-1.5">
+                        {/* Row 1: Amount + Date + concise badge */}
+                        <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+                          <div className="flex min-w-0 items-center gap-1">
+                            <span className="text-xs font-bold text-ink">{currencySymbol}</span>
                             <input
                               type="number"
                               step="any"
@@ -591,137 +538,151 @@ export function SmsImportModal({
                                   amount: Number.isFinite(val) ? val : null,
                                 });
                               }}
-                              className="rounded-lg border border-border-subtle bg-surface px-2 py-1.5 text-xs font-semibold text-ink tabular-nums outline-none focus:border-jade sm:col-span-3"
+                              className="w-16 sm:w-20 rounded-md border border-transparent bg-transparent px-1 py-0.5 text-sm font-bold text-ink tabular-nums outline-none transition hover:border-border-subtle focus:border-jade focus:bg-surface"
+                              aria-label="Amount"
                             />
-
                             <input
                               type="date"
                               value={item.date}
                               onChange={(e) =>
                                 updateCandidate(item.id, { date: e.target.value })
                               }
-                              className="rounded-lg border border-border-subtle bg-surface px-2 py-1.5 text-xs text-ink outline-none focus:border-jade sm:col-span-4"
+                              className="w-[108px] rounded-md border border-transparent bg-transparent px-1 py-0.5 text-[11px] text-ink-muted outline-none transition hover:border-border-subtle focus:border-jade focus:bg-surface"
+                              aria-label="Date"
                             />
                           </div>
 
-                          <p
-                            className="truncate font-mono text-[10px] text-ink-muted"
-                            title={item.rawMessage}
-                          >
-                            {item.rawMessage}
-                          </p>
-
-                          {/* Consolidated multi-loan split preview */}
-                          {item.allocations && item.allocations.length >= 2 && (
-                            <div className="flex flex-wrap items-center gap-1.5 rounded-lg bg-jade-soft/45 px-2.5 py-1.5 text-[10px] text-ink">
-                              <span className="font-bold text-jade">Auto-split:</span>
-                              {item.allocations.map((alloc) => (
-                                <span
-                                  key={alloc.loanId}
-                                  className={`rounded px-1.5 py-0.5 font-semibold tabular-nums ${
-                                    alloc.isDuplicate
-                                      ? 'bg-surface-muted text-ink-muted line-through'
-                                      : 'bg-surface text-ink shadow-2xs'
-                                  }`}
-                                >
-                                  {formatCurrency(alloc.amount, currencySymbol)} → {alloc.borrowerName}
-                                </span>
-                              ))}
-                            </div>
-                          )}
-
-                          {/* Extra payment than installment -> New loan prompt */}
-                          {!isDebit &&
-                            !item.allocations &&
-                            item.extraAmount &&
-                            item.extraAmount > 0 &&
-                            item.matchedLoanId &&
-                            (() => {
-                              const matchedLoan = loans.find((l) => l.id === item.matchedLoanId);
-                              if (!matchedLoan) return null;
-                              return (
-                                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-soft/45 px-2.5 py-1.5 text-[11px] text-ink">
-                                  <span>
-                                    <strong>
-                                      {formatCurrency(item.extraAmount, currencySymbol)} extra
-                                    </strong>{' '}
-                                    from {matchedLoan.borrowerName} — new loan granted?
-                                  </span>
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      onClose();
-                                      onRequestNewLoanForExtra(
-                                        matchedLoan,
-                                        item.extraAmount!,
-                                        item.date,
-                                      );
-                                    }}
-                                    className="rounded-md bg-amber-accent px-2 py-0.5 text-[10px] font-semibold text-white hover:opacity-90"
-                                  >
-                                    Add Loan
-                                  </button>
-                                </div>
-                              );
-                            })()}
+                          <div className="flex shrink-0 items-center gap-1">
+                            {isSlice && (
+                              <span className="rounded-full bg-indigo-soft px-1.5 py-0.5 text-[9px] font-semibold text-indigo-accent">
+                                slice
+                              </span>
+                            )}
+                            {item.isDuplicate ? (
+                              <span className="rounded-full bg-amber-soft px-1.5 py-0.5 text-[9px] font-semibold text-amber-accent">
+                                Logged
+                              </span>
+                            ) : item.matchConfidence === 'high' ? (
+                              <span className="inline-flex items-center gap-0.5 rounded-full bg-jade-soft px-1.5 py-0.5 text-[9px] font-semibold text-jade">
+                                <Check className="h-2.5 w-2.5" /> Match
+                              </span>
+                            ) : !isDebit && !item.matchedLoanId ? (
+                              <span className="rounded-full bg-surface-muted px-1.5 py-0.5 text-[9px] font-semibold text-ink-muted">
+                                New
+                              </span>
+                            ) : null}
+                          </div>
                         </div>
+
+                        {/* Row 2: Loan picker */}
+                        <select
+                          value={item.matchedLoanId ?? ''}
+                          onChange={(e) => {
+                            if (e.target.value === '__new_loan__') {
+                              if (onRequestNewLoanFromSms) {
+                                onClose();
+                                onRequestNewLoanFromSms(item);
+                              }
+                              return;
+                            }
+                            const loanId = e.target.value || null;
+                            updateCandidate(item.id, {
+                              matchedLoanId: loanId,
+                              selected: Boolean(loanId && item.amount && !isDebit),
+                            });
+                          }}
+                          className="w-full rounded-lg border border-border-subtle bg-surface px-2.5 py-1.5 text-xs font-medium text-ink outline-none focus:border-jade"
+                        >
+                          <option value="">Assign loan...</option>
+                          {onRequestNewLoanFromSms && !isDebit && (
+                            <option value="__new_loan__">+ New Loan</option>
+                          )}
+                          {activeLoans.map((loan) => (
+                            <option key={loan.id} value={loan.id}>
+                              {loan.borrowerName} ({formatCurrency(loan.dailyInstallment, currencySymbol)}/d)
+                            </option>
+                          ))}
+                        </select>
+
+                        {/* Row 3: Clean 1-line preview */}
+                        <p className="truncate text-[11px] text-ink-muted" title={item.rawMessage}>
+                          {item.rawMessage}
+                        </p>
+
+                        {/* Auto-split indicator */}
+                        {item.allocations && item.allocations.length >= 2 && (
+                          <div className="flex flex-wrap items-center gap-1 text-[10px]">
+                            <span className="font-semibold text-jade">Split:</span>
+                            {item.allocations.map((alloc) => (
+                              <span
+                                key={alloc.loanId}
+                                className={`rounded bg-jade-soft/50 px-1.5 py-0.5 font-medium tabular-nums text-ink ${
+                                  alloc.isDuplicate ? 'line-through opacity-55' : ''
+                                }`}
+                              >
+                                {formatCurrency(alloc.amount, currencySymbol)} → {alloc.borrowerName}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+
+                        {/* Extra amount -> new loan shortcut */}
+                        {!isDebit &&
+                          !item.allocations &&
+                          item.extraAmount &&
+                          item.extraAmount > 0 &&
+                          item.matchedLoanId &&
+                          (() => {
+                            const matchedLoan = loans.find((l) => l.id === item.matchedLoanId);
+                            if (!matchedLoan) return null;
+                            return (
+                              <div className="flex items-center justify-between gap-2 rounded-lg bg-amber-soft/50 px-2 py-1 text-[10px] text-ink">
+                                <span>
+                                  {formatCurrency(item.extraAmount, currencySymbol)} extra from{' '}
+                                  {matchedLoan.borrowerName}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    onClose();
+                                    onRequestNewLoanForExtra(
+                                      matchedLoan,
+                                      item.extraAmount!,
+                                      item.date,
+                                    );
+                                  }}
+                                  className="shrink-0 font-semibold text-amber-accent hover:underline"
+                                >
+                                  Add loan
+                                </button>
+                              </div>
+                            );
+                          })()}
                       </div>
-                    </li>
-                  );
-                })}
-              </ul>
-            </div>
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
           )}
 
-          {/* Manual Paste Box (always available as fallback on web & Android) */}
-          <div className={isNative ? 'border-t border-border-subtle pt-3' : ''}>
-            <label className="flex items-center justify-between text-[11px] font-semibold text-ink-secondary">
-              <span>{isNative ? 'Or paste an SMS manually' : 'Paste bank / UPI SMS text'}</span>
-              {rawText && (
-                <button
-                  type="button"
-                  onClick={() => setRawText('')}
-                  className="font-medium text-ink-muted hover:text-ink"
-                >
-                  Clear
-                </button>
-              )}
-            </label>
-            <textarea
-              rows={isNative ? 2 : 4}
-              value={rawText}
-              onChange={(e) => setRawText(e.target.value)}
-              placeholder="Paste one or more bank credit SMS alerts (blank line between messages)..."
-              className="mt-1.5 w-full rounded-xl border border-border-subtle bg-canvas/40 p-2.5 font-mono text-[11px] leading-relaxed text-ink outline-none transition focus:border-jade focus:bg-surface focus:ring-2 focus:ring-jade/15"
-            />
-            {!isNative && (
-              <p className="mt-2 inline-flex items-start gap-1.5 text-[10px] text-ink-muted">
-                <Smartphone className="h-3.5 w-3.5 shrink-0 mt-0.5 text-jade" />
-                Tip: Use the Pebble mobile app to automatically detect incoming payment SMS alerts.
-              </p>
-            )}
-          </div>
+          {candidates.length > 0 && visibleCandidates.length === 0 && (
+            <p className="py-4 text-center text-xs text-ink-muted">
+              No alerts in this range. Tap <strong>All</strong> to view older ones.
+            </p>
+          )}
         </div>
 
-        <div className="flex items-center justify-between border-t border-border-subtle bg-canvas/40 px-4 py-3 sm:px-5">
-          <div className="text-xs text-ink-muted tabular-nums">
-            {readyItems.length > 0 && (
-              <>
-                Total:{' '}
-                <strong className="font-semibold text-ink">
-                  {formatCurrency(
-                    readyItems.reduce((sum, i) => sum + (i.amount ?? 0), 0),
-                    currencySymbol,
-                  )}
-                </strong>
-              </>
-            )}
-          </div>
+        {/* Clean single-line footer */}
+        <div className="flex items-center justify-between border-t border-border-subtle bg-canvas/40 px-4 py-2.5">
+          <span className="text-xs font-semibold text-ink tabular-nums">
+            {readyItems.length > 0 ? formatCurrency(readyTotal, currencySymbol) : ''}
+          </span>
           <div className="flex items-center gap-2">
             <button
               type="button"
               onClick={onClose}
-              className="rounded-xl border border-border-subtle bg-surface px-3.5 py-2 text-xs font-semibold text-ink-secondary hover:bg-surface-muted"
+              className="rounded-xl px-3 py-1.5 text-xs font-semibold text-ink-secondary hover:bg-surface-muted"
             >
               Close
             </button>
@@ -729,7 +690,7 @@ export function SmsImportModal({
               type="button"
               disabled={readyItems.length === 0}
               onClick={handleCommit}
-              className="rounded-xl bg-jade px-4 py-2 text-xs font-semibold text-white hover:bg-jade-hover disabled:cursor-not-allowed disabled:opacity-45"
+              className="rounded-xl bg-jade px-4 py-1.5 text-xs font-semibold text-white hover:bg-jade-hover disabled:cursor-not-allowed disabled:opacity-45"
             >
               Record {readyItems.length}
             </button>

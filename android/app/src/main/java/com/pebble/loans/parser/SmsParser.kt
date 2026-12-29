@@ -20,17 +20,17 @@ object SmsParser {
     )
 
     private val creditRegex = Regex(
-        "\\b(credited|credit|received|recvd|rcvd|deposited|paid you|sent you|you got|cr\\.?\\s+by|cr\\s+to)\\b",
+        "\\b(credited|credit|received|recvd|rcvd|deposited|paid\\s+(?:to\\s+)?you|sent\\s+(?:to\\s+)?(?:you|your)|transferred\\s+to\\s+your|(?:sent|paid|transferred)\\s+(?:rs\\.?|inr|₹|\\$)\\s*[0-9][0-9,]*(?:\\.[0-9]{1,2})?\\s+to\\s+(?:you|your)|you\\s+got|got\\s+(?:rs\\.?|inr|₹)|money\\s+added|added\\s+to\\s+(?:your|slice)|incoming|cr\\.?\\s+by|cr\\.?\\s+to)\\b",
         RegexOption.IGNORE_CASE,
     )
     private val debitRegex = Regex(
-        "\\b(debited|debit|withdrawn|sent to|paid to|spent|purchase|dr\\.?\\s+from)\\b",
+        "\\b(debited|debit|withdrawn|sent\\s+to(?!\\s+(?:you|your|me|my)\\b)|paid\\s+to(?!\\s+(?:you|your|me|my)\\b)|spent|purchase|dr\\.?\\s+from)\\b",
         RegexOption.IGNORE_CASE,
     )
 
     private val amountPatterns = listOf(
-        Regex("(?:credited|received|recvd|rcvd|deposited|paid you|sent you|you got|for|of|by)\\s*(?:with\\s*)?(?:rs\\.?|inr|₹|\\$)\\s*([0-9][0-9,]*(?:\\.[0-9]{1,2})?)", RegexOption.IGNORE_CASE),
-        Regex("(?:rs\\.?|inr|₹|\\$)\\s*([0-9][0-9,]*(?:\\.[0-9]{1,2})?)\\s*(?:has been\\s*)?(?:credited|received|deposited|sent to your|paid to you)", RegexOption.IGNORE_CASE),
+        Regex("(?:credited|received|recvd|rcvd|deposited|paid\\s+(?:to\\s+)?you|sent\\s+(?:to\\s+)?(?:you|your)|you\\s+got|got|added|transferred|for|of|by)\\s*(?:with\\s*)?(?:rs\\.?|inr|₹|\\$)\\s*([0-9][0-9,]*(?:\\.[0-9]{1,2})?)", RegexOption.IGNORE_CASE),
+        Regex("(?:rs\\.?|inr|₹|\\$)\\s*([0-9][0-9,]*(?:\\.[0-9]{1,2})?)\\s*(?:has been\\s*)?(?:credited|received|deposited|added\\s+to|transferred\\s+to\\s+your|sent\\s+to\\s+your|paid\\s+to\\s+you)", RegexOption.IGNORE_CASE),
         Regex("(?:rs\\.?|inr|₹|\\$)\\s*([0-9][0-9,]*(?:\\.[0-9]{1,2})?)", RegexOption.IGNORE_CASE),
         Regex("(?:amount|amt)[:\\s-]*([0-9][0-9,]*(?:\\.[0-9]{1,2})?)", RegexOption.IGNORE_CASE),
     )
@@ -49,9 +49,9 @@ object SmsParser {
         Regex("\\blinked\\s+to\\s+VPA\\s+([a-zA-Z0-9._-]+@[a-zA-Z]{2,})", RegexOption.IGNORE_CASE),
         Regex("\\bUPI/(?:CR|DR)/\\d+/([A-Za-z][A-Za-z0-9 ._-]{2,36})(?:/|$|,|\\.)", RegexOption.IGNORE_CASE),
         Regex("\\bUPI/([A-Za-z][A-Za-z0-9 ._-]{2,36})(?:/|$|,|\\.)", RegexOption.IGNORE_CASE),
-        Regex("\\bfrom\\s+([A-Za-z][A-Za-z0-9 .&'-]{2,40}?)(?:\\s+(?:on|via|ref|upi|utr|a/c|acct|account|dt|for|with|avl|credited|received|paid|sent)\\b|[.,;\\n]|$)", RegexOption.IGNORE_CASE),
-        Regex("(?:^|\\.\\s+)([A-Za-z][A-Za-z0-9 .&'-]{2,40}?)\\s+(?:has\\s+)?(?:paid|sent)\\s+you\\b", RegexOption.IGNORE_CASE),
-        Regex("\\bby\\s+(?:a/c\\s+linked\\s+to\\s+(?:VPA\\s+)?)?([A-Za-z][A-Za-z0-9 .@&'-]{2,40}?)(?:\\s+(?:on|via|ref|upi|utr|a/c|acct|account|dt|for|with|avl)\\b|[.,;\\n]|$)", RegexOption.IGNORE_CASE),
+        Regex("\\bfrom\\s+([A-Za-z][A-Za-z0-9 .&'-]{2,40}?)(?:\\s+(?:on|via|ref|upi|utr|a/c|acct|account|dt|for|with|avl|credited|received|paid|sent|to|in)\\b|[.,;\\n·•|—]|$)", RegexOption.IGNORE_CASE),
+        Regex("(?:^|[.!:\\n]\\s*)([A-Za-z][A-Za-z0-9 .&'-]{2,40}?)\\s+(?:has\\s+)?(?:paid|sent|transferred)\\s+(?:you|to\\s+you)\\b", RegexOption.IGNORE_CASE),
+        Regex("\\bby\\s+(?:a/c\\s+linked\\s+to\\s+(?:VPA\\s+)?)?([A-Za-z][A-Za-z0-9 .@&'-]{2,40}?)(?:\\s+(?:on|via|ref|upi|utr|a/c|acct|account|dt|for|with|avl)\\b|[.,;\\n·•|—]|$)", RegexOption.IGNORE_CASE),
     )
 
     private val genericNoise = setOf(
@@ -71,7 +71,7 @@ object SmsParser {
         loans: List<Loan>,
         globalCutoffTime: String = "same_24",
     ): ParsedSms {
-        val text = rawMessage.replace(Regex("\\s+"), " ").trim()
+        val text = rawMessage.replace(Regex("[\\s\\u00A0]+"), " ").trim()
         val direction = extractDirection(text)
         val amount = extractAmount(text)
         val localDateTime = Instant.ofEpochMilli(timestampMs).atZone(ZoneId.systemDefault())

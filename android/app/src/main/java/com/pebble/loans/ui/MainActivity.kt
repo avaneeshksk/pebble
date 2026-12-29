@@ -41,6 +41,7 @@ import com.pebble.loans.sms.SliceNotificationListener
 import com.pebble.loans.sms.SmsInboxScanner
 import kotlin.math.abs
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
@@ -131,6 +132,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        SliceNotificationListener.rebindIfNeeded(this)
         if (pageReady && auth.currentUser != null) {
             pushSyncStateToWeb()
         }
@@ -723,9 +725,10 @@ class MainActivity : AppCompatActivity() {
 
         @JavascriptInterface
         fun scanLast3DaysAsync() {
-            val smsOk = hasSmsPermissions()
+            val readSmsOk = ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.READ_SMS) ==
+                PackageManager.PERMISSION_GRANTED
             val notifOk = SliceNotificationListener.isEnabled(this@MainActivity)
-            if (!smsOk && !notifOk) {
+            if (!readSmsOk && !notifOk) {
                 val err = JSONObject.quote("Grant SMS or Notification Access permission first.")
                 runOnUiThread {
                     webView.evaluateJavascript("window.__pebbleOnScanError && window.__pebbleOnScanError($err);", null)
@@ -734,9 +737,13 @@ class MainActivity : AppCompatActivity() {
             }
             lifecycleScope.launch {
                 try {
+                    if (notifOk && SliceNotificationListener.instance == null) {
+                        SliceNotificationListener.rebindIfNeeded(this@MainActivity)
+                        delay(600L)
+                    }
                     val loans = withContext(Dispatchers.IO) { FirestoreSync.fetchLoans() }
                     val globalCutoff = withContext(Dispatchers.IO) { FirestoreSync.fetchGlobalCutoffTime() }
-                    val smsItems = if (smsOk) {
+                    val smsItems = if (readSmsOk) {
                         withContext(Dispatchers.IO) {
                             SmsInboxScanner.scanLast3Days(this@MainActivity, loans, globalCutoff)
                         }
@@ -746,10 +753,20 @@ class MainActivity : AppCompatActivity() {
                     val sliceItems = if (notifOk) {
                         withContext(Dispatchers.IO) {
                             val active = SliceNotificationListener.instance?.getActiveSliceAlerts().orEmpty()
-                            active.mapNotNull { alert ->
+                            val parsedList = mutableListOf<ParsedSms>()
+                            for (alert in active) {
                                 val parsed = SmsParser.parse(alert.body, "slice", alert.timestampMs, loans, globalCutoff)
-                                if (SmsParser.isLikelyCreditSms(parsed)) parsed else null
+                                if (SmsParser.isLikelyCreditSms(parsed)) {
+                                    parsedList.add(parsed)
+                                } else if (alert.body.contains(Regex("₹|rs\\.?|inr", RegexOption.IGNORE_CASE))) {
+                                    val snippet = alert.body.replace(Regex("[\\s\\u00A0]+"), " ").trim().take(72)
+                                    val existing = ActivityLogStore.getLines(this@MainActivity)
+                                    if (existing.none { it.contains(snippet) }) {
+                                        ActivityLogStore.append(this@MainActivity, "Unparsed slice: $snippet")
+                                    }
+                                }
                             }
+                            parsedList
                         }
                     } else {
                         emptyList()
@@ -766,7 +783,7 @@ class MainActivity : AppCompatActivity() {
                                     ((sms.matchedLoanId != null && sms.matchedLoanId == s.matchedLoanId) ||
                                         (sms.ref.length >= 6 && sms.ref.equals(s.ref, ignoreCase = true)) ||
                                         (sms.vpaHint.isNotBlank() && sms.vpaHint.equals(s.vpaHint, ignoreCase = true)) ||
-                                        (sms.senderHint.isNotBlank() && s.senderHint.isNotBlank() &&
+                                        (sms.senderHint.length >= 3 && s.senderHint.length >= 3 &&
                                             (sms.senderHint.contains(s.senderHint, ignoreCase = true) ||
                                                 s.senderHint.contains(sms.senderHint, ignoreCase = true))))
                             }
@@ -797,6 +814,7 @@ class MainActivity : AppCompatActivity() {
                             },
                         )
                     }
+                    pushSyncStateToWeb()
                     val escaped = JSONObject.quote(arr.toString())
                     runOnUiThread {
                         webView.evaluateJavascript("window.__pebbleOnScanResult && window.__pebbleOnScanResult($escaped);", null)

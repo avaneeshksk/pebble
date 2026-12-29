@@ -26,12 +26,13 @@ const MONTH_MAP: Record<string, string> = {
 };
 
 const CREDIT_RE =
-  /\b(credited|credit|received|recvd|rcvd|deposited|paid you|sent you|cr\.?\s+by|cr\s+to)\b/i;
-const DEBIT_RE = /\b(debited|debit|withdrawn|sent to|paid to|spent|purchase|dr\.?\s+from)\b/i;
+  /\b(credited|credit|received|recvd|rcvd|deposited|paid\s+(?:to\s+)?you|sent\s+(?:to\s+)?(?:you|your)|transferred\s+to\s+your|(?:sent|paid|transferred)\s+(?:rs\.?|inr|₹|\$)\s*[0-9][0-9,]*(?:\.[0-9]{1,2})?\s+to\s+(?:you|your)|you\s+got|got\s+(?:rs\.?|inr|₹)|money\s+added|added\s+to\s+(?:your|slice)|incoming|cr\.?\s+by|cr\.?\s+to)\b/i;
+const DEBIT_RE =
+  /\b(debited|debit|withdrawn|sent\s+to(?!\s+(?:you|your|me|my)\b)|paid\s+to(?!\s+(?:you|your|me|my)\b)|spent|purchase|dr\.?\s+from)\b/i;
 
 const AMOUNT_PATTERNS: RegExp[] = [
-  /(?:credited|received|recvd|rcvd|deposited|paid you|sent you|for|of|by)\s*(?:with\s*)?(?:rs\.?|inr|₹|\$)\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)/i,
-  /(?:rs\.?|inr|₹|\$)\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)\s*(?:has been\s*)?(?:credited|received|deposited|sent to your|paid to you)/i,
+  /(?:credited|received|recvd|rcvd|deposited|paid\s+(?:to\s+)?you|sent\s+(?:to\s+)?(?:you|your)|you\s+got|got|added|transferred|for|of|by)\s*(?:with\s*)?(?:rs\.?|inr|₹|\$)\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)/i,
+  /(?:rs\.?|inr|₹|\$)\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)\s*(?:has been\s*)?(?:credited|received|deposited|added\s+to|transferred\s+to\s+your|sent\s+to\s+your|paid\s+to\s+you)/i,
   /(?:rs\.?|inr|₹|\$)\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)/i,
   /(?:amount|amt)[:\s-]*([0-9][0-9,]*(?:\.[0-9]{1,2})?)/i,
 ];
@@ -50,9 +51,9 @@ const SENDER_PATTERNS: RegExp[] = [
   /\blinked\s+to\s+VPA\s+([a-zA-Z0-9._-]+@[a-zA-Z]{2,})/i,
   /\bUPI\/(?:CR|DR)\/\d+\/([A-Za-z][A-Za-z0-9 ._-]{2,36})(?:\/|$|,|\.)/i,
   /\bUPI\/([A-Za-z][A-Za-z0-9 ._-]{2,36})(?:\/|$|,|\.)/i,
-  /\bfrom\s+([A-Za-z][A-Za-z0-9 .&'-]{2,40}?)(?:\s+(?:on|via|ref|upi|utr|a\/c|acct|account|dt|for|with|avl|credited|received|paid|sent)\b|[.,;\n]|$)/i,
-  /(?:^|\.\s+)([A-Za-z][A-Za-z0-9 .&'-]{2,40}?)\s+(?:has\s+)?(?:paid|sent)\s+you\b/i,
-  /\bby\s+(?:a\/c\s+linked\s+to\s+(?:VPA\s+)?)?([A-Za-z][A-Za-z0-9 .@&'-]{2,40}?)(?:\s+(?:on|via|ref|upi|utr|a\/c|acct|account|dt|for|with|avl)\b|[.,;\n]|$)/i,
+  /\bfrom\s+([A-Za-z][A-Za-z0-9 .&'-]{2,40}?)(?:\s+(?:on|via|ref|upi|utr|a\/c|acct|account|dt|for|with|avl|credited|received|paid|sent|to|in)\b|[.,;\n·•|—]|$)/i,
+  /(?:^|[.!:\n]\s*)([A-Za-z][A-Za-z0-9 .&'-]{2,40}?)\s+(?:has\s+)?(?:paid|sent|transferred)\s+(?:you|to\s+you)\b/i,
+  /\bby\s+(?:a\/c\s+linked\s+to\s+(?:VPA\s+)?)?([A-Za-z][A-Za-z0-9 .@&'-]{2,40}?)(?:\s+(?:on|via|ref|upi|utr|a\/c|acct|account|dt|for|with|avl)\b|[.,;\n·•|—]|$)/i,
 ];
 
 const GENERIC_NOISE = new Set([

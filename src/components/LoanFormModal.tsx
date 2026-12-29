@@ -19,6 +19,9 @@ import {
   NativeSmsItem,
   getNativeAutoSyncState,
   isAndroidNativeApp,
+  isSliceSourceItem,
+  readSavedScanFrom,
+  triggerNativeSmsScan,
 } from '../lib/nativeBridge';
 import { mergeKeywords, parseFirstInstallmentMessage } from '../lib/smsParser';
 import { CustomSelect, CustomSelectOption } from './CustomSelect';
@@ -168,6 +171,7 @@ export function LoanFormModal({
     const syncState = getNativeAutoSyncState();
     if (!syncState?.hasSmsPermission && !syncState?.hasNotificationListenerAccess) return;
 
+    const savedFrom = readSavedScanFrom();
     const prevOnResult = window.__pebbleOnScanResult;
     const prevOnError = window.__pebbleOnScanError;
 
@@ -175,8 +179,27 @@ export function LoanFormModal({
       setLoadingAlerts(false);
       try {
         const items = JSON.parse(itemsJson) as NativeSmsItem[];
-        const credits = items.filter((it) => it.direction !== 'debit' && it.amount && it.amount > 0);
-        setRecentAlerts(credits.slice(0, 20));
+        const seen = new Set<string>();
+        const filtered = items
+          .filter(
+            (it) =>
+              isSliceSourceItem(it) &&
+              it.direction !== 'debit' &&
+              (it.amount ?? 0) > 0 &&
+              (!savedFrom || it.date >= savedFrom),
+          )
+          .sort(
+            (a, b) =>
+              b.date.localeCompare(a.date) || (b.timestampMs ?? 0) - (a.timestampMs ?? 0),
+          )
+          .filter((it) => {
+            const hint = it.vpaHint || it.senderHint || it.senderAddress || 'Credit';
+            const sig = `${it.date}|${it.amount ?? 0}|${it.ref || hint}`;
+            if (seen.has(sig)) return false;
+            seen.add(sig);
+            return true;
+          });
+        setRecentAlerts(filtered);
       } catch {
         // ignore malformed scan output
       }
@@ -187,7 +210,7 @@ export function LoanFormModal({
 
     setLoadingAlerts(true);
     try {
-      window.PebbleNative?.scanLast3DaysAsync?.();
+      triggerNativeSmsScan(savedFrom);
     } catch {
       setLoadingAlerts(false);
     }

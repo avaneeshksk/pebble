@@ -3,7 +3,13 @@ import { ArrowRightLeft, Check, ChevronDown, ChevronRight, X } from 'lucide-reac
 import { Loan, PaymentEntry } from '../types';
 import { formatDisplayDate } from '../lib/date';
 import { formatCurrency, round2 } from '../lib/loanMath';
-import { isAndroidNativeApp, NativeSmsItem } from '../lib/nativeBridge';
+import {
+  isAndroidNativeApp,
+  isSliceSourceItem,
+  NativeSmsItem,
+  readSavedScanFrom,
+  triggerNativeSmsScan,
+} from '../lib/nativeBridge';
 import { CustomSelect, CustomSelectOption } from './CustomSelect';
 
 export interface CashEntryItem {
@@ -19,6 +25,7 @@ interface LoggedMessageOption {
   amount: number | null;
   date: string;
   origin: 'device' | 'logged';
+  isSlice?: boolean;
 }
 
 interface ConvertCashModalProps {
@@ -141,7 +148,9 @@ export function ConvertCashModal({
     });
   }, [cashItems]);
 
-  // Load recent credit messages on Android for UPI deposit matching
+  // Load slice credit messages from the same saved start date configured on the SMS page
+  const savedScanFrom = useMemo(() => readSavedScanFrom(), []);
+
   useEffect(() => {
     if (!isNative) return;
     setLoadingAlerts(true);
@@ -153,7 +162,18 @@ export function ConvertCashModal({
         const parsed = JSON.parse(itemsJson) as NativeSmsItem[];
         if (Array.isArray(parsed)) {
           setDeviceAlerts(
-            parsed.filter((it) => it.direction === 'credit' && (it.amount ?? 0) > 0),
+            parsed
+              .filter(
+                (it) =>
+                  isSliceSourceItem(it) &&
+                  it.direction !== 'debit' &&
+                  (it.amount ?? 0) > 0 &&
+                  (!savedScanFrom || it.date >= savedScanFrom),
+              )
+              .sort(
+                (a, b) =>
+                  b.date.localeCompare(a.date) || (b.timestampMs ?? 0) - (a.timestampMs ?? 0),
+              ),
           );
         }
       } catch {
@@ -168,11 +188,7 @@ export function ConvertCashModal({
     };
 
     try {
-      if (window.PebbleNative?.scanFromDateAsync) {
-        window.PebbleNative.scanFromDateAsync('');
-      } else {
-        window.PebbleNative?.scanLast3DaysAsync?.();
-      }
+      triggerNativeSmsScan(savedScanFrom);
     } catch {
       setLoadingAlerts(false);
     }
@@ -181,16 +197,16 @@ export function ConvertCashModal({
       window.__pebbleOnScanResult = prevOnResult;
       window.__pebbleOnScanError = prevOnError;
     };
-  }, [isNative]);
+  }, [isNative, savedScanFrom]);
 
-  // Combine device SMS/slice alerts + recently logged SMS/UPI payment entries from loans
+  // Combine device slice alerts + logged SMS/UPI payment entries from the saved start date onward
   const messageOptions = useMemo<LoggedMessageOption[]>(() => {
     const out: LoggedMessageOption[] = [];
     const seen = new Set<string>();
 
     deviceAlerts.forEach((it, idx) => {
       const amt = it.amount ?? 0;
-      const hint = it.vpaHint || it.senderHint || it.senderAddress || 'Credit';
+      const hint = it.vpaHint || it.senderHint || (it.senderAddress === 'slice' ? 'slice' : 'Credit');
       const sig = `${it.date}|${amt}|${it.ref || hint}`;
       if (seen.has(sig)) return;
       seen.add(sig);
@@ -203,6 +219,7 @@ export function ConvertCashModal({
         amount: amt,
         date: it.date,
         origin: 'device',
+        isSlice: it.senderAddress === 'slice',
       });
     });
 
@@ -210,14 +227,18 @@ export function ConvertCashModal({
     for (const loan of loans) {
       if (loan.status === 'archived') continue;
       for (const entry of loan.payments) {
-        if (entry.status === 'paid' && entry.source === 'sms' && entry.amount > 0) {
+        if (
+          entry.status === 'paid' &&
+          entry.source === 'sms' &&
+          entry.amount > 0 &&
+          (!savedScanFrom || entry.date >= savedScanFrom)
+        ) {
           loggedSmsEntries.push({ loan, entry });
         }
       }
     }
     loggedSmsEntries
       .sort((a, b) => b.entry.date.localeCompare(a.entry.date))
-      .slice(0, 40)
       .forEach(({ loan, entry }) => {
         const sig = `${entry.date}|${entry.amount}|${entry.ref || entry.id}`;
         if (seen.has(sig)) return;
@@ -236,7 +257,7 @@ export function ConvertCashModal({
       });
 
     return out;
-  }, [deviceAlerts, loans, currencySymbol]);
+  }, [deviceAlerts, loans, currencySymbol, savedScanFrom]);
 
   const activeMessage = useMemo(
     () => messageOptions.find((m) => m.id === selectedMsgId) ?? null,
@@ -473,6 +494,8 @@ export function ConvertCashModal({
                       (opt): CustomSelectOption => ({
                         value: opt.id,
                         label: opt.label,
+                        badge: opt.isSlice ? 'slice' : undefined,
+                        badgeTone: 'indigo',
                       }),
                     ),
                   ]}

@@ -161,3 +161,44 @@ export function nativeSavePreferences(prefs: UserPreferences): void {
 export function nativeSaveCapitalPool(data: CapitalPoolData): void {
   window.PebbleNative?.saveCapitalPool?.(JSON.stringify(data));
 }
+
+export const SCAN_FROM_STORAGE_KEY = 'pebble_sms_scan_from';
+
+const SLICE_SENDER_RE = /(?:slice|nesfb|slcbnk)/i;
+const SLICE_BODY_RE =
+  /(?:to|in|your)\s+(?:your\s+)?slice\b|slice\s+(?:savings|bank|a\/c|acct|account|small\s+finance)|\bnesfb\b/i;
+
+export function isSliceSourceItem(it: NativeSmsItem): boolean {
+  if ((it.senderAddress || '').trim().toLowerCase() === 'slice') return true;
+  if (SLICE_SENDER_RE.test(it.senderAddress || '')) return true;
+  if (SLICE_BODY_RE.test(it.rawMessage || '')) return true;
+  return false;
+}
+
+export function readSavedScanFrom(): string {
+  try {
+    const raw = localStorage.getItem(SCAN_FROM_STORAGE_KEY) || '';
+    return /^\d{4}-\d{2}-\d{2}$/.test(raw) ? raw : '';
+  } catch {
+    return '';
+  }
+}
+
+export function saveScanFrom(value: string): void {
+  try {
+    if (value) localStorage.setItem(SCAN_FROM_STORAGE_KEY, value);
+    else localStorage.removeItem(SCAN_FROM_STORAGE_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function triggerNativeSmsScan(fromIso: string): void {
+  if (!window.PebbleNative) return;
+  if (window.PebbleNative.scanFromDateAsync) {
+    window.PebbleNative.scanFromDateAsync(fromIso);
+  } else {
+    window.PebbleNative.scanLast3DaysAsync();
+  }
+}
+

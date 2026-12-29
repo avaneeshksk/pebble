@@ -14,42 +14,15 @@ import {
   NativeSmsItem,
   getNativeAutoSyncState,
   isAndroidNativeApp,
+  isSliceSourceItem,
+  readSavedScanFrom,
+  saveScanFrom,
+  triggerNativeSmsScan,
 } from '../lib/nativeBridge';
 import { parseSmsBatch } from '../lib/smsParser';
 
 type SmsDateWindow = 'today' | 'all';
 type AlertOrigin = 'SMS' | 'APP';
-
-const SCAN_FROM_STORAGE_KEY = 'pebble_sms_scan_from';
-
-const SLICE_SENDER_RE = /(?:slice|nesfb|slcbnk)/i;
-const SLICE_BODY_RE =
-  /(?:to|in|your)\s+(?:your\s+)?slice\b|slice\s+(?:savings|bank|a\/c|acct|account|small\s+finance)|\bnesfb\b/i;
-
-function isSliceSourceItem(it: NativeSmsItem): boolean {
-  if ((it.senderAddress || '').trim().toLowerCase() === 'slice') return true;
-  if (SLICE_SENDER_RE.test(it.senderAddress || '')) return true;
-  if (SLICE_BODY_RE.test(it.rawMessage || '')) return true;
-  return false;
-}
-
-function readSavedScanFrom(): string {
-  try {
-    const raw = localStorage.getItem(SCAN_FROM_STORAGE_KEY) || '';
-    return /^\d{4}-\d{2}-\d{2}$/.test(raw) ? raw : '';
-  } catch {
-    return '';
-  }
-}
-
-function saveScanFrom(value: string) {
-  try {
-    if (value) localStorage.setItem(SCAN_FROM_STORAGE_KEY, value);
-    else localStorage.removeItem(SCAN_FROM_STORAGE_KEY);
-  } catch {
-    // ignore storage errors
-  }
-}
 
 interface SmsImportModalProps {
   loans: Loan[];
@@ -99,6 +72,8 @@ export function SmsImportModal({
   const [dateWindow, setDateWindow] = useState<SmsDateWindow>('all');
   const [scanFromDate, setScanFromDate] = useState<string>(() => readSavedScanFrom());
   const initialScanFromRef = useRef(scanFromDate);
+  const scanFromDateRef = useRef(scanFromDate);
+  scanFromDateRef.current = scanFromDate;
 
   const todayISO = getTodayISO();
 
@@ -106,15 +81,6 @@ export function SmsImportModal({
     () => loans.filter((l) => l.status !== 'archived'),
     [loans],
   );
-
-  function triggerNativeScan(fromIso: string) {
-    if (!window.PebbleNative) return;
-    if (window.PebbleNative.scanFromDateAsync) {
-      window.PebbleNative.scanFromDateAsync(fromIso);
-    } else {
-      window.PebbleNative.scanLast3DaysAsync();
-    }
-  }
 
   // Hook into native Android callbacks for live permission updates & inbox/slice scan results
   useEffect(() => {
@@ -131,7 +97,10 @@ export function SmsImportModal({
       setScanError('');
       try {
         const rawItems = JSON.parse(itemsJson) as NativeSmsItem[];
-        const sliceItems = rawItems.filter(isSliceSourceItem);
+        const minDate = scanFromDateRef.current;
+        const sliceItems = rawItems.filter(
+          (it) => isSliceSourceItem(it) && (!minDate || it.date >= minDate),
+        );
         const origins: Record<string, AlertOrigin> = {};
         const converted: ParsedSmsCandidate[] = sliceItems.map((it) => {
           const confidence =
@@ -182,7 +151,7 @@ export function SmsImportModal({
     setNativeState(current);
     if ((current?.hasSmsPermission || current?.hasNotificationListenerAccess) && !initialText.trim()) {
       setScanning(true);
-      triggerNativeScan(initialScanFromRef.current);
+      triggerNativeSmsScan(initialScanFromRef.current);
     }
 
     return () => {
@@ -310,7 +279,7 @@ export function SmsImportModal({
     setScanError('');
     setScanning(true);
     setDateWindow('all');
-    triggerNativeScan(targetFrom);
+    triggerNativeSmsScan(targetFrom);
   }
 
   function handleScanFromChange(nextDate: string) {

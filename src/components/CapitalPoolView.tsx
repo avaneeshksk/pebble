@@ -888,14 +888,19 @@ export function CapitalPoolView({
           </div>
 
           <div className="rounded-xl border border-border-subtle/70 bg-canvas/55 px-3 py-2.5">
-            <div className="text-[9px] font-bold uppercase tracking-wide text-ink-muted">
-              Gross Profit
+            <div className="flex items-baseline justify-between gap-1.5">
+              <div className="text-[9px] font-bold uppercase tracking-wide text-ink-muted">
+                Gross Profit
+              </div>
+              <span className="shrink-0 text-[10px] font-bold text-jade tabular-nums">
+                {formatPercent(analytics.interestSpread.grossLoanMonthlyRate)}/mo
+              </span>
             </div>
             <div className="mt-0.5 text-base font-extrabold tracking-tight text-jade sm:text-lg">
               {formatCurrency(analytics.totalExpectedGrossProfit, currencySymbol)}
             </div>
             <div className="text-[10px] text-ink-muted">
-              Total interest
+              Total interest · gross rate
             </div>
           </div>
 
@@ -923,8 +928,19 @@ export function CapitalPoolView({
                 : 'border-rose-200 bg-rose-soft/50'
             }`}
           >
-            <div className="text-[9px] font-bold uppercase tracking-wide text-ink-secondary">
-              Net Earnings
+            <div className="flex items-baseline justify-between gap-1.5">
+              <div className="text-[9px] font-bold uppercase tracking-wide text-ink-secondary">
+                Net Earnings
+              </div>
+              <span
+                className={`shrink-0 text-[10px] font-bold tabular-nums ${
+                  analytics.interestSpread.effectiveLoanMonthlyRate >= 0
+                    ? 'text-jade'
+                    : 'text-rose-accent'
+                }`}
+              >
+                {formatPercent(analytics.interestSpread.effectiveLoanMonthlyRate)}/mo
+              </span>
             </div>
             <div
               className={`mt-0.5 text-base font-extrabold tracking-tight sm:text-lg ${
@@ -938,8 +954,11 @@ export function CapitalPoolView({
               {analytics.totalExpectedGrossProfit > 0
                 ? `${Math.round(
                     (analytics.totalExpectedNetEarnings / analytics.totalExpectedGrossProfit) * 100,
-                  )}% retained margin`
+                  )}% retained`
                 : 'After capital int & exp'}
+              {analytics.interestSpread.capitalCostOnLoansMonthly > 0
+                ? ` · −${formatPercent(analytics.interestSpread.capitalCostOnLoansMonthly)}/mo cost`
+                : ''}
             </div>
           </div>
         </div>
@@ -1203,60 +1222,6 @@ export function CapitalPoolView({
           })}
         </div>
         )}
-      </section>
-
-      {/* BLOCK 3: INTEREST SPREAD (Active loans gross vs effective interest) */}
-      <section className="overflow-hidden rounded-2xl border border-border-subtle bg-surface shadow-[0_1px_2px_rgba(20,32,27,0.04)]">
-        <div className="flex items-center justify-between gap-2 border-b border-border-subtle bg-canvas/40 px-3.5 py-2">
-          <h2 className="text-[11px] font-bold uppercase tracking-wide text-ink-muted">
-            Interest Spread
-          </h2>
-          <span className="text-[10px] font-medium text-ink-muted tabular-nums">
-            {analytics.interestSpread.activeLoanCount} active ·{' '}
-            {formatCurrency(analytics.interestSpread.activePrincipal, currencySymbol)}
-          </span>
-        </div>
-
-        <div className="grid grid-cols-2 gap-2 p-3 tabular-nums">
-          <div className="rounded-xl border border-border-subtle/70 bg-canvas/55 px-3 py-2.5">
-            <div className="text-[9px] font-bold uppercase tracking-wide text-ink-muted">
-              Gross Interest
-            </div>
-            <div className="mt-0.5 text-base font-extrabold tracking-tight text-ink sm:text-lg">
-              {formatPercent(analytics.interestSpread.grossLoanMonthlyRate)}/mo
-            </div>
-            <div className="text-[10px] text-ink-muted">
-              {formatCurrency(analytics.interestSpread.monthlyGrossInterestEarned, currencySymbol)}
-              /mo earned
-            </div>
-          </div>
-
-          <div
-            className={`rounded-xl border px-3 py-2.5 ${
-              analytics.interestSpread.effectiveLoanMonthlyRate >= 0
-                ? 'border-jade/25 bg-jade-soft/50'
-                : 'border-rose-200 bg-rose-soft/50'
-            }`}
-          >
-            <div className="text-[9px] font-bold uppercase tracking-wide text-ink-secondary">
-              Effective Interest
-            </div>
-            <div
-              className={`mt-0.5 text-base font-extrabold tracking-tight sm:text-lg ${
-                analytics.interestSpread.effectiveLoanMonthlyRate >= 0
-                  ? 'text-jade'
-                  : 'text-rose-accent'
-              }`}
-            >
-              {formatPercent(analytics.interestSpread.effectiveLoanMonthlyRate)}/mo
-            </div>
-            <div className="text-[10px] text-ink-secondary">
-              {analytics.interestSpread.capitalCostOnLoansMonthly > 0
-                ? `Cost −${formatPercent(analytics.interestSpread.capitalCostOnLoansMonthly)}/mo`
-                : '0% capital cost'}
-            </div>
-          </div>
-        </div>
       </section>
 
       {/* Modals */}

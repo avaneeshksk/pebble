@@ -966,59 +966,8 @@ export function CapitalPoolView({
                 </button>
 
                 {isOpen && (
-                  <div className="space-y-2.5 border-t border-border-subtle/70 bg-canvas/55 px-3.5 py-3 text-[11px] text-ink-secondary tabular-nums">
-                    {/* Visual 4-Metric Card Grid */}
-                    <div className="grid grid-cols-2 gap-1.5 text-[10px] sm:grid-cols-4">
-                      <div className="rounded-lg border border-border-subtle/70 bg-surface px-2.5 py-2">
-                        <div className="text-[9px] font-semibold uppercase text-ink-muted">
-                          Collections
-                        </div>
-                        <div className="mt-0.5 text-xs font-extrabold text-ink">
-                          {formatCurrency(row.grossCollections, currencySymbol)}
-                        </div>
-                      </div>
-
-                      <div className="rounded-lg border border-border-subtle/70 bg-surface px-2.5 py-2">
-                        <div className="text-[9px] font-semibold uppercase text-ink-muted">
-                          Gross Profit
-                        </div>
-                        <div className="mt-0.5 text-xs font-extrabold text-jade">
-                          {formatCurrency(row.grossProfit, currencySymbol)}
-                        </div>
-                      </div>
-
-                      <div className="rounded-lg border border-border-subtle/70 bg-surface px-2.5 py-2">
-                        <div className="text-[9px] font-semibold uppercase text-ink-muted">
-                          Expenses
-                        </div>
-                        <div
-                          className={`mt-0.5 text-xs font-extrabold ${
-                            row.totalExpenses > 0 ? 'text-rose-accent' : 'text-ink-muted'
-                          }`}
-                        >
-                          {row.totalExpenses > 0
-                            ? `−${formatCurrency(row.totalExpenses, currencySymbol)}`
-                            : formatCurrency(0, currencySymbol)}
-                        </div>
-                      </div>
-
-                      <div className="rounded-lg border border-border-subtle/70 bg-surface px-2.5 py-2">
-                        <div className="text-[9px] font-semibold uppercase text-ink-muted">
-                          Waived
-                        </div>
-                        <div
-                          className={`mt-0.5 text-xs font-extrabold ${
-                            row.waivedLoss > 0 ? 'text-amber-accent' : 'text-ink-muted'
-                          }`}
-                        >
-                          {row.waivedLoss > 0
-                            ? `−${formatCurrency(row.waivedLoss, currencySymbol)}`
-                            : formatCurrency(0, currencySymbol)}
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Profit vs Expense Retention Bar */}
+                  <div className="space-y-2 border-t border-border-subtle/70 bg-canvas/55 px-3.5 py-2.5 text-[11px] text-ink-secondary tabular-nums">
+                    {/* Compact Profit vs Expense Retention Bar */}
                     {(row.grossProfit > 0 || totalDeductions > 0) && (
                       <div>
                         <div className="flex h-1.5 w-full overflow-hidden rounded-full bg-surface-muted">
@@ -1042,110 +991,125 @@ export function CapitalPoolView({
                               : 'No gross profit'}
                           </span>
                           <span>
-                            Net{' '}
-                            <strong
-                              className={
-                                row.netEarnings >= 0 ? 'text-jade' : 'text-rose-accent'
-                              }
-                            >
-                              {row.netEarnings >= 0 ? '+' : ''}
-                              {formatCurrency(row.netEarnings, currencySymbol)}
+                            Exp{' '}
+                            <strong className={row.totalExpenses > 0 ? 'text-rose-accent' : ''}>
+                              {row.totalExpenses > 0
+                                ? `−${formatCurrency(row.totalExpenses, currencySymbol)}`
+                                : formatCurrency(0, currencySymbol)}
                             </strong>
                           </span>
                         </div>
                       </div>
                     )}
 
-                    {/* Detailed Line Items */}
-                    <div className="space-y-1.5 rounded-xl border border-border-subtle/70 bg-surface px-3 py-2.5">
-                    <div className="flex justify-between">
-                      <span>Gross collections</span>
-                      <span className="font-semibold text-ink">
-                        {formatCurrency(row.grossCollections, currencySymbol)}
-                      </span>
-                    </div>
-                    {(row.collectedTotal > 0 || row.scheduledTotal > 0) && (
-                      <div className="pl-3 text-[10px] text-ink-muted">
-                        Collected {formatCurrency(row.collectedTotal, currencySymbol)} · Scheduled{' '}
-                        {formatCurrency(row.scheduledTotal, currencySymbol)}
-                      </div>
-                    )}
-
-                    <div className="flex justify-between">
-                      <span>Gross profit (interest)</span>
-                      <span className="font-semibold text-jade">
-                        +{formatCurrency(row.grossProfit, currencySymbol)}
-                      </span>
-                    </div>
-                    {(row.collectedInterest > 0 || row.scheduledInterest > 0) && (
-                      <div className="pl-3 text-[10px] text-ink-muted">
-                        Collected {formatCurrency(row.collectedInterest, currencySymbol)} ·
-                        Scheduled {formatCurrency(row.scheduledInterest, currencySymbol)}
-                      </div>
-                    )}
-
-                    <div className="flex justify-between">
-                      <span>Capital interest due</span>
-                      <span className="font-semibold text-rose-accent">
-                        −{formatCurrency(row.capitalInterestExpense, currencySymbol)}
-                      </span>
-                    </div>
-                    {row.interestItems.map((it) => (
-                      <div
-                        key={`${it.sourceId}-${it.date}`}
-                        className="flex justify-between pl-3 text-[10px] text-ink-muted"
-                      >
-                        <span>
-                          {it.sourceName} ({formatPercent(it.rate)} on{' '}
-                          {formatCurrency(it.principalBase, currencySymbol)} ·{' '}
-                          {formatDisplayDate(it.date, { omitYear: true })})
-                        </span>
-                        <span>{formatCurrency(it.amount, currencySymbol)}</span>
-                      </div>
-                    ))}
-
-                    {(row.otherExpense > 0 || row.manualExpenseItems.length > 0) && (
-                      <>
-                        <div className="flex justify-between">
-                          <span>Other expenses</span>
-                          <span className="font-semibold text-ink">
-                            −{formatCurrency(row.otherExpense, currencySymbol)}
+                    {/* Single Unified Breakdown (no duplicate metric cards) */}
+                    <div className="divide-y divide-border-subtle/60 rounded-xl border border-border-subtle/70 bg-surface px-3 py-0.5">
+                      <div className="py-1.5">
+                        <div className="flex items-baseline justify-between gap-2">
+                          <span>Gross collections</span>
+                          <span className="font-bold text-ink">
+                            {formatCurrency(row.grossCollections, currencySymbol)}
                           </span>
                         </div>
-                        {row.manualExpenseItems.map((exp) => (
+                        {(row.collectedTotal > 0 || row.scheduledTotal > 0) && (
+                          <div className="text-[10px] text-ink-muted">
+                            Collected {formatCurrency(row.collectedTotal, currencySymbol)} · Scheduled{' '}
+                            {formatCurrency(row.scheduledTotal, currencySymbol)}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="py-1.5">
+                        <div className="flex items-baseline justify-between gap-2">
+                          <span>Gross profit (interest)</span>
+                          <span className="font-bold text-jade">
+                            +{formatCurrency(row.grossProfit, currencySymbol)}
+                          </span>
+                        </div>
+                        {(row.collectedInterest > 0 || row.scheduledInterest > 0) && (
+                          <div className="text-[10px] text-ink-muted">
+                            Collected {formatCurrency(row.collectedInterest, currencySymbol)} ·
+                            Scheduled {formatCurrency(row.scheduledInterest, currencySymbol)}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="py-1.5">
+                        <div className="flex items-baseline justify-between gap-2">
+                          <span>Capital interest</span>
+                          <span
+                            className={`font-bold ${
+                              row.capitalInterestExpense > 0 ? 'text-rose-accent' : 'text-ink-muted'
+                            }`}
+                          >
+                            {row.capitalInterestExpense > 0
+                              ? `−${formatCurrency(row.capitalInterestExpense, currencySymbol)}`
+                              : formatCurrency(0, currencySymbol)}
+                          </span>
+                        </div>
+                        {row.interestItems.map((it) => (
                           <div
-                            key={exp.id}
-                            className="flex items-center justify-between gap-2 pl-3 text-[10px] text-ink-muted"
+                            key={`${it.sourceId}-${it.date}`}
+                            className="flex justify-between gap-2 pl-2 text-[10px] text-ink-muted"
                           >
                             <span className="truncate">
-                              <span className="uppercase">{exp.category}</span> ·{' '}
-                              {formatDisplayDate(exp.date, { omitYear: true })}
-                              {exp.note ? ` · ${exp.note}` : ''}
+                              {it.sourceName} ({formatPercent(it.rate)} on{' '}
+                              {formatCurrency(it.principalBase, currencySymbol)} ·{' '}
+                              {formatDisplayDate(it.date, { omitYear: true })})
                             </span>
-                            <div className="flex shrink-0 items-center gap-1">
-                              <span>{formatCurrency(exp.amount, currencySymbol)}</span>
-                              <button
-                                type="button"
-                                onClick={() => handleDeleteExpense(exp.id)}
-                                className="rounded p-0.5 text-ink-muted hover:bg-rose-soft hover:text-rose-accent"
-                                title="Delete expense"
-                              >
-                                <Trash2 className="h-2.5 w-2.5" />
-                              </button>
-                            </div>
+                            <span className="shrink-0">
+                              {formatCurrency(it.amount, currencySymbol)}
+                            </span>
                           </div>
                         ))}
-                      </>
-                    )}
+                      </div>
 
-                    {row.waivedLoss > 0 && (
-                      <div className="flex justify-between">
+                      {(row.otherExpense > 0 || row.manualExpenseItems.length > 0) && (
+                        <div className="py-1.5">
+                          <div className="flex items-baseline justify-between gap-2">
+                            <span>Other expenses</span>
+                            <span className="font-bold text-ink">
+                              −{formatCurrency(row.otherExpense, currencySymbol)}
+                            </span>
+                          </div>
+                          {row.manualExpenseItems.map((exp) => (
+                            <div
+                              key={exp.id}
+                              className="flex items-center justify-between gap-2 pl-2 text-[10px] text-ink-muted"
+                            >
+                              <span className="truncate">
+                                <span className="uppercase">{exp.category}</span> ·{' '}
+                                {formatDisplayDate(exp.date, { omitYear: true })}
+                                {exp.note ? ` · ${exp.note}` : ''}
+                              </span>
+                              <div className="flex shrink-0 items-center gap-1">
+                                <span>{formatCurrency(exp.amount, currencySymbol)}</span>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteExpense(exp.id)}
+                                  className="rounded p-0.5 text-ink-muted hover:bg-rose-soft hover:text-rose-accent"
+                                  title="Delete expense"
+                                >
+                                  <Trash2 className="h-2.5 w-2.5" />
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      <div className="flex items-baseline justify-between gap-2 py-1.5">
                         <span>Waived off</span>
-                        <span className="font-semibold text-amber-accent">
-                          −{formatCurrency(row.waivedLoss, currencySymbol)}
+                        <span
+                          className={`font-bold ${
+                            row.waivedLoss > 0 ? 'text-amber-accent' : 'text-ink-muted'
+                          }`}
+                        >
+                          {row.waivedLoss > 0
+                            ? `−${formatCurrency(row.waivedLoss, currencySymbol)}`
+                            : formatCurrency(0, currencySymbol)}
                         </span>
                       </div>
-                    )}
                     </div>
                   </div>
                 )}

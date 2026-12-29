@@ -1,4 +1,4 @@
-import { ExtraPaymentAlert, Loan, ParsedSmsCandidate, SmsSplitAllocation } from '../types';
+import { ExtraPaymentAlert, Loan, ParsedSmsCandidate, PaymentSource, SmsSplitAllocation } from '../types';
 import {
   DEFAULT_CUTOFF_TIME,
   addDays,
@@ -674,6 +674,231 @@ export function detectExtraPayments(
   }
 
   return alerts;
+}
+
+export interface ExtraSplitPlan {
+  id: string; // `${donorLoanId}::${donorPaymentId}`
+  donorLoanId: string;
+  donorBorrowerName: string;
+  donorPaymentId: string;
+  date: string;
+  originalAmount: number;
+  moveAmount: number;
+  donorKeepsAmount: number;
+  ref: string;
+  source: PaymentSource;
+  rawMessage: string;
+  isSameAsFirstSms: boolean;
+}
+
+export interface DuplicateSmsMatch {
+  loanId: string;
+  borrowerName: string;
+  paymentId: string;
+  date: string;
+  amount: number;
+}
+
+export interface NewLoanExtraAnalysis {
+  splitPlans: ExtraSplitPlan[];
+  duplicateFirstSmsMatch: DuplicateSmsMatch | null;
+}
+
+/**
+ * Safely identify existing paid entries on the SAME borrower's active loans that carry an
+ * extra surplus overlapping a newly created loan's repayment window — preventing double-counting
+ * when the same combined SMS is selected during loan creation.
+ */
+export function analyzeExtraSplitsForNewLoan(
+  allLoans: Loan[],
+  candidate: {
+    borrowerName: string;
+    businessName: string;
+    phone: string;
+    matchKeywords: string[];
+    dailyInstallment: number;
+    startDate: string;
+    tenureDays: number;
+  },
+  firstSms: {
+    date: string;
+    amount: number | null;
+    ref: string;
+    keys: string[];
+    direction: 'credit' | 'debit' | 'unknown';
+  } | null,
+): NewLoanExtraAnalysis {
+  const empty: NewLoanExtraAnalysis = { splitPlans: [], duplicateFirstSmsMatch: null };
+  if (!candidate.startDate || !isValidISODate(candidate.startDate)) return empty;
+
+  const endDate = addDays(candidate.startDate, Math.max(1, candidate.tenureDays) - 1);
+  const nameNorm = candidate.borrowerName.trim().toLowerCase();
+  const bizNorm = candidate.businessName.trim().toLowerCase();
+  const phoneDigits = candidate.phone.replace(/\D/g, '').slice(-10);
+
+  const combinedKeys = [...candidate.matchKeywords, ...(firstSms?.keys ?? [])];
+  const vpaKeys = new Set(
+    combinedKeys.map((k) => k.trim().toLowerCase()).filter((k) => k.includes('@')),
+  );
+  const phoneKeys = new Set(
+    combinedKeys
+      .map((k) => k.replace(/\D/g, '').slice(-10))
+      .filter((k) => k.length === 10),
+  );
+  if (phoneDigits.length === 10) phoneKeys.add(phoneDigits);
+
+  const firstRefLower = (firstSms?.ref ?? '').trim().toLowerCase();
+  const firstAmount =
+    firstSms && firstSms.direction !== 'debit' && firstSms.amount && firstSms.amount > 0
+      ? firstSms.amount
+      : null;
+
+  // Strictly match active existing loans belonging to the same borrower/key.
+  const matchedLoans = allLoans.filter((loan) => {
+    if (loan.status !== 'active') return false;
+
+    if (
+      firstRefLower.length >= 6 &&
+      loan.payments.some(
+        (p) => p.status === 'paid' && p.ref && p.ref.trim().toLowerCase() === firstRefLower,
+      )
+    ) {
+      return true;
+    }
+
+    if (nameNorm.length >= 3 && loan.borrowerName.trim().toLowerCase() === nameNorm) return true;
+    if (bizNorm.length >= 3 && loan.businessName.trim().toLowerCase() === bizNorm) return true;
+
+    const loanPhone = loan.phone.replace(/\D/g, '').slice(-10);
+    if (loanPhone.length === 10 && phoneKeys.has(loanPhone)) return true;
+
+    for (const rawKey of loan.matchKeywords) {
+      const k = rawKey.trim().toLowerCase();
+      if (k.includes('@') && vpaKeys.has(k)) return true;
+      const digits = k.replace(/\D/g, '').slice(-10);
+      if (digits.length === 10 && phoneKeys.has(digits)) return true;
+    }
+    return false;
+  });
+
+  if (matchedLoans.length === 0) return empty;
+
+  // Detect whether the selected 1st Installment SMS is already logged on a matched loan.
+  let duplicateFirstSmsMatch: DuplicateSmsMatch | null = null;
+  if (firstSms && firstAmount !== null) {
+    for (const loan of matchedLoans) {
+      const hit = loan.payments.find((p) => {
+        if (p.status !== 'paid') return false;
+        if (firstRefLower.length >= 6 && p.ref && p.ref.trim().toLowerCase() === firstRefLower) {
+          return true;
+        }
+        return p.date === firstSms.date && Math.abs(p.amount - firstAmount) < 0.01;
+      });
+      if (hit) {
+        duplicateFirstSmsMatch = {
+          loanId: loan.id,
+          borrowerName: loan.borrowerName,
+          paymentId: hit.id,
+          date: hit.date,
+          amount: hit.amount,
+        };
+        break;
+      }
+    }
+  }
+
+  // Group all paid non-settlement entries across matched loans for overlapping dates.
+  const entriesByDate = new Map<
+    string,
+    Array<{ loan: Loan; payment: Loan['payments'][number]; canSplit: boolean }>
+  >();
+
+  for (const loan of matchedLoans) {
+    for (const p of loan.payments) {
+      if (p.status !== 'paid' || p.amount <= 0) continue;
+      if (p.note && /final settlement/i.test(p.note)) continue;
+      if (p.date < candidate.startDate || p.date > endDate) continue;
+      const canSplit = p.convertedTag !== 'C' && p.convertedTag !== 'L';
+      const list = entriesByDate.get(p.date) ?? [];
+      list.push({ loan, payment: p, canSplit });
+      entriesByDate.set(p.date, list);
+    }
+  }
+
+  const splitPlans: ExtraSplitPlan[] = [];
+  const datesAsc = Array.from(entriesByDate.keys()).sort((a, b) => a.localeCompare(b));
+
+  for (const date of datesAsc) {
+    const dayItems = entriesByDate.get(date) ?? [];
+    const totalPaid = round2(dayItems.reduce((s, it) => s + it.payment.amount, 0));
+
+    // Only count existing loans that have already started by `date` (avoid misclassifying early payments).
+    const activeByDate = matchedLoans.filter((l) => l.startDate <= date);
+    if (activeByDate.length === 0) continue;
+
+    const existingDailySum = round2(activeByDate.reduce((s, l) => s + l.dailyInstallment, 0));
+    const rawExtra = round2(totalPaid - existingDailySum);
+    if (rawExtra <= 1) continue;
+
+    // Move at most the new loan's daily installment per overlapping day (never over-drain).
+    let remainingToMove = round2(
+      candidate.dailyInstallment > 0 ? Math.min(rawExtra, candidate.dailyInstallment) : rawExtra,
+    );
+    if (remainingToMove <= 0.01) continue;
+
+    const donors = dayItems
+      .filter((it) => it.canSplit)
+      .sort((a, b) => {
+        const aIsDup =
+          duplicateFirstSmsMatch &&
+          a.loan.id === duplicateFirstSmsMatch.loanId &&
+          a.payment.id === duplicateFirstSmsMatch.paymentId
+            ? 1
+            : 0;
+        const bIsDup =
+          duplicateFirstSmsMatch &&
+          b.loan.id === duplicateFirstSmsMatch.loanId &&
+          b.payment.id === duplicateFirstSmsMatch.paymentId
+            ? 1
+            : 0;
+        if (aIsDup !== bIsDup) return bIsDup - aIsDup;
+        if (a.payment.source !== b.payment.source) {
+          return a.payment.source === 'sms' ? -1 : 1;
+        }
+        return b.payment.amount - a.payment.amount;
+      });
+
+    for (const donor of donors) {
+      if (remainingToMove <= 0.01) break;
+      const moveAmount = round2(Math.min(remainingToMove, donor.payment.amount));
+      if (moveAmount <= 0.01) continue;
+      const isSameAsFirstSms = Boolean(
+        duplicateFirstSmsMatch &&
+          donor.loan.id === duplicateFirstSmsMatch.loanId &&
+          donor.payment.id === duplicateFirstSmsMatch.paymentId,
+      );
+      splitPlans.push({
+        id: `${donor.loan.id}::${donor.payment.id}`,
+        donorLoanId: donor.loan.id,
+        donorBorrowerName: donor.loan.borrowerName,
+        donorPaymentId: donor.payment.id,
+        date,
+        originalAmount: donor.payment.amount,
+        moveAmount,
+        donorKeepsAmount: round2(Math.max(0, donor.payment.amount - moveAmount)),
+        ref: donor.payment.ref || '',
+        source: donor.payment.source,
+        rawMessage: donor.payment.rawMessage || '',
+        isSameAsFirstSms,
+      });
+      remainingToMove = round2(remainingToMove - moveAmount);
+    }
+  }
+
+  return {
+    splitPlans: splitPlans.slice(-15),
+    duplicateFirstSmsMatch,
+  };
 }
 
 export function parseSmsBatch(

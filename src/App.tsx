@@ -61,7 +61,7 @@ import {
   nativeSavePreferences,
   nativeUpsertLoan,
 } from './lib/nativeBridge';
-import { detectExtraPayments, mergeKeywords } from './lib/smsParser';
+import { ExtraSplitPlan, detectExtraPayments, mergeKeywords } from './lib/smsParser';
 import {
   batchUpsertCloudLoans,
   deleteCloudLoan,
@@ -766,14 +766,121 @@ export function App() {
     setExpandedId((prev) => (prev === loanId ? null : loanId));
   }
 
-  function handleSaveLoan(savedLoan: Loan) {
+  function handleSaveLoan(savedLoan: Loan, splitPlans?: ExtraSplitPlan[]) {
     const isNew = !loans.some((l) => l.id === savedLoan.id);
-    void persistLoan(savedLoan);
-    if (isNew) {
-      setFilterTab('active');
-      notify(`Added ${savedLoan.borrowerName}.`);
+    if (!isNew || !splitPlans || splitPlans.length === 0) {
+      void persistLoan(savedLoan);
+      if (isNew) {
+        setFilterTab('active');
+        notify(`Added ${savedLoan.borrowerName}.`);
+      } else {
+        notify(`Updated ${savedLoan.borrowerName}.`);
+      }
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    const splitsByDonor = new Map<string, ExtraSplitPlan[]>();
+    for (const plan of splitPlans) {
+      if (plan.moveAmount <= 0.01 || plan.donorLoanId === savedLoan.id) continue;
+      const list = splitsByDonor.get(plan.donorLoanId) ?? [];
+      list.push(plan);
+      splitsByDonor.set(plan.donorLoanId, list);
+    }
+
+    const appliedPayments: PaymentEntry[] = [];
+    const touchedDonorLoans: Loan[] = [];
+    let movedTotal = 0;
+
+    const updatedExisting = loans.map((loan) => {
+      const plans = splitsByDonor.get(loan.id);
+      if (!plans || plans.length === 0) return loan;
+
+      const planByPayId = new Map(plans.map((pl) => [pl.donorPaymentId, pl]));
+      let changed = false;
+      const nextPayments: PaymentEntry[] = [];
+
+      for (const p of loan.payments) {
+        const pl = planByPayId.get(p.id);
+        if (!pl || p.status !== 'paid' || p.convertedTag === 'C' || p.convertedTag === 'L') {
+          nextPayments.push(p);
+          continue;
+        }
+        const safeMove = Math.round(Math.min(pl.moveAmount, p.amount) * 100) / 100;
+        if (safeMove <= 0.01) {
+          nextPayments.push(p);
+          continue;
+        }
+
+        const remainingAmt = Math.round((p.amount - safeMove) * 100) / 100;
+        changed = true;
+        movedTotal = Math.round((movedTotal + safeMove) * 100) / 100;
+
+        appliedPayments.push({
+          id: generateId(p.source === 'sms' ? 'sms' : 'pay'),
+          date: p.date,
+          amount: safeMove,
+          status: 'paid',
+          source: p.source,
+          ref: p.ref,
+          note: `Split from ${loan.borrowerName} (${formatCurrency(p.amount, preferences.currencySymbol)} payment)`,
+          rawMessage: p.rawMessage,
+          createdAt: nowIso,
+        });
+
+        if (remainingAmt > 0.01) {
+          const splitNote = `Split ${formatCurrency(safeMove, preferences.currencySymbol)} to ${savedLoan.borrowerName}`;
+          nextPayments.push({
+            ...p,
+            amount: remainingAmt,
+            note: p.note ? `${p.note} · ${splitNote}` : splitNote,
+          });
+        }
+        // If remainingAmt <= 0.01, the entire entry moved cleanly to the new loan.
+      }
+
+      if (!changed) return loan;
+      const cleanedDonor = sanitizeLoanForFirestore({
+        ...loan,
+        payments: nextPayments,
+        updatedAt: nowIso,
+      });
+      touchedDonorLoans.push(cleanedDonor);
+      return cleanedDonor;
+    });
+
+    const cleanNewLoan = sanitizeLoanForFirestore({
+      ...savedLoan,
+      payments: [...savedLoan.payments, ...appliedPayments],
+      updatedAt: nowIso,
+    });
+
+    const nextAllLoans = [cleanNewLoan, ...updatedExisting];
+    const touchedLoans = [cleanNewLoan, ...touchedDonorLoans];
+
+    setLoans(nextAllLoans);
+    if (!isCloudMode) saveLocalLoans(nextAllLoans);
+
+    if (isNative) {
+      nativeBatchUpsertLoans(touchedLoans);
+    } else if (user && isFirebaseConfigured) {
+      void batchUpsertCloudLoans(user.uid, touchedLoans).catch((err) => {
+        notify(
+          err instanceof Error
+            ? `Could not save loan split: ${err.message}`
+            : 'Could not save loan split.',
+          'error',
+        );
+      });
+    }
+
+    setFilterTab('active');
+    if (movedTotal > 0.01) {
+      notify(
+        `Added ${savedLoan.borrowerName} · Moved ${formatCurrency(movedTotal, preferences.currencySymbol)} extra from existing loan.`,
+      );
     } else {
-      notify(`Updated ${savedLoan.borrowerName}.`);
+      notify(`Added ${savedLoan.borrowerName}.`);
     }
   }
 
@@ -1726,6 +1833,7 @@ export function App() {
       {showLoanModal && (
         <LoanFormModal
           existingLoan={editingLoan}
+          allLoans={loans}
           prefill={loanPrefill}
           currencySymbol={preferences.currencySymbol}
           defaultAllowedMissedPerMonth={preferences.defaultAllowedMissedPerMonth}

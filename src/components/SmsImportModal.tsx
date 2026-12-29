@@ -2,12 +2,13 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BatteryCharging,
   Check,
+  ChevronDown,
   MessageSquareText,
   RefreshCw,
   X,
 } from 'lucide-react';
 import { Loan, ParsedSmsCandidate } from '../types';
-import { getTodayISO } from '../lib/date';
+import { formatDisplayDate, getTodayISO } from '../lib/date';
 import { computeLoanMetrics, formatCurrency, generateId } from '../lib/loanMath';
 import {
   NativeAutoSyncState,
@@ -20,6 +21,7 @@ import {
   triggerNativeSmsScan,
 } from '../lib/nativeBridge';
 import { parseSmsBatch } from '../lib/smsParser';
+import { CustomSelect, CustomSelectOption } from './CustomSelect';
 
 type SmsDateWindow = 'today' | 'all';
 type AlertOrigin = 'SMS' | 'APP';
@@ -71,9 +73,19 @@ export function SmsImportModal({
   const [alertOrigins, setAlertOrigins] = useState<Record<string, AlertOrigin>>({});
   const [dateWindow, setDateWindow] = useState<SmsDateWindow>('all');
   const [scanFromDate, setScanFromDate] = useState<string>(() => readSavedScanFrom());
+  const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
   const initialScanFromRef = useRef(scanFromDate);
   const scanFromDateRef = useRef(scanFromDate);
   scanFromDateRef.current = scanFromDate;
+
+  function toggleExpanded(id: string) {
+    setExpandedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
 
   const todayISO = getTodayISO();
 
@@ -545,24 +557,54 @@ export function SmsImportModal({
             </div>
           )}
 
-          {/* Simplified Alert List */}
+          {/* Minimalistic Alert List */}
           {visibleCandidates.length > 0 && (
             <ul className="divide-y divide-border-subtle overflow-hidden rounded-xl border border-border-subtle bg-surface">
               {visibleCandidates.map((item) => {
                 const isDebit = item.direction === 'debit';
                 const origin: AlertOrigin = alertOrigins[item.id] ?? 'SMS';
+                const isExpanded = expandedIds.has(item.id);
+                const senderLabel =
+                  item.senderHint ||
+                  item.vpaHint ||
+                  (origin === 'APP' ? 'slice' : isDebit ? 'Debit' : 'Credit');
+                const amtText =
+                  item.amount !== null
+                    ? formatCurrency(item.amount, currencySymbol)
+                    : `${currencySymbol}—`;
+
+                const loanOptions: CustomSelectOption[] = [
+                  { value: '', label: 'Assign loan...' },
+                  ...(onRequestNewLoanFromSms && !isDebit
+                    ? [
+                        {
+                          value: '__new_loan__',
+                          label: '+ New Loan',
+                          badge: 'New',
+                          badgeTone: 'jade' as const,
+                        },
+                      ]
+                    : []),
+                  ...activeLoans.map(
+                    (loan): CustomSelectOption => ({
+                      value: loan.id,
+                      label: `${loan.borrowerName} · ${formatCurrency(loan.dailyInstallment, currencySymbol)}/d`,
+                    }),
+                  ),
+                ];
+
                 return (
                   <li
                     key={item.id}
-                    className={`px-3 py-2.5 transition ${
+                    className={`px-3 py-2 transition ${
                       item.selected
                         ? 'bg-jade-soft/20'
                         : isDebit || item.isDuplicate
-                          ? 'bg-surface-muted/40 opacity-70'
+                          ? 'bg-surface-muted/35 opacity-75'
                           : 'bg-surface'
                     }`}
                   >
-                    <div className="flex items-start gap-2.5">
+                    <div className="flex items-start gap-2">
                       <input
                         type="checkbox"
                         checked={item.selected}
@@ -574,38 +616,28 @@ export function SmsImportModal({
                       />
 
                       <div className="min-w-0 flex-1 space-y-1.5">
-                        {/* Row 1: Amount + Date + concise badge */}
-                        <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
-                          <div className="flex min-w-0 items-center gap-1">
-                            <span className="text-xs font-bold text-ink">{currencySymbol}</span>
-                            <input
-                              type="number"
-                              step="any"
-                              min="0"
-                              value={item.amount ?? ''}
-                              onChange={(e) => {
-                                const val = Number.parseFloat(e.target.value);
-                                updateCandidate(item.id, {
-                                  amount: Number.isFinite(val) ? val : null,
-                                });
-                              }}
-                              className="w-16 sm:w-20 rounded-md border border-transparent bg-transparent px-1 py-0.5 text-sm font-bold text-ink tabular-nums outline-none transition hover:border-border-subtle focus:border-jade focus:bg-surface"
-                              aria-label="Amount"
-                            />
-                            <input
-                              type="date"
-                              value={item.date}
-                              onChange={(e) =>
-                                updateCandidate(item.id, { date: e.target.value })
-                              }
-                              className="w-[108px] rounded-md border border-transparent bg-transparent px-1 py-0.5 text-[11px] text-ink-muted outline-none transition hover:border-border-subtle focus:border-jade focus:bg-surface"
-                              aria-label="Date"
-                            />
+                        {/* Row 1: Compact summary + badges + expand toggle */}
+                        <button
+                          type="button"
+                          onClick={() => toggleExpanded(item.id)}
+                          aria-expanded={isExpanded}
+                          className="flex w-full items-center justify-between gap-2 text-left"
+                        >
+                          <div className="flex min-w-0 items-baseline gap-1.5 text-[11px]">
+                            <span className="shrink-0 text-xs font-bold text-ink tabular-nums">
+                              {amtText}
+                            </span>
+                            <span className="shrink-0 text-ink-muted tabular-nums">
+                              {formatDisplayDate(item.date, { omitYear: true })}
+                            </span>
+                            <span className="truncate font-medium text-ink-secondary">
+                              {senderLabel}
+                            </span>
                           </div>
 
                           <div className="flex shrink-0 items-center gap-1">
                             <span
-                              className={`rounded-full px-1.5 py-0.5 text-[9px] font-bold ${
+                              className={`rounded-full px-1.5 py-px text-[9px] font-bold ${
                                 origin === 'APP'
                                   ? 'bg-indigo-soft text-indigo-accent'
                                   : 'bg-surface-muted text-ink-secondary'
@@ -614,55 +646,90 @@ export function SmsImportModal({
                               {origin}
                             </span>
                             {item.isDuplicate ? (
-                              <span className="rounded-full bg-amber-soft px-1.5 py-0.5 text-[9px] font-semibold text-amber-accent">
+                              <span className="rounded-full bg-amber-soft px-1.5 py-px text-[9px] font-semibold text-amber-accent">
                                 Logged
                               </span>
                             ) : item.matchConfidence === 'high' ? (
-                              <span className="inline-flex items-center gap-0.5 rounded-full bg-jade-soft px-1.5 py-0.5 text-[9px] font-semibold text-jade">
+                              <span className="inline-flex items-center gap-0.5 rounded-full bg-jade-soft px-1.5 py-px text-[9px] font-semibold text-jade">
                                 <Check className="h-2.5 w-2.5" /> Match
                               </span>
                             ) : !isDebit && !item.matchedLoanId ? (
-                              <span className="rounded-full bg-surface-muted px-1.5 py-0.5 text-[9px] font-semibold text-ink-muted">
+                              <span className="rounded-full bg-surface-muted px-1.5 py-px text-[9px] font-semibold text-ink-muted">
                                 New
                               </span>
                             ) : null}
+                            <ChevronDown
+                              className={`h-3.5 w-3.5 text-ink-muted transition-transform duration-150 ${
+                                isExpanded ? 'rotate-180 text-ink' : ''
+                              }`}
+                            />
                           </div>
-                        </div>
+                        </button>
 
-                        {/* Row 2: Loan picker */}
-                        <select
+                        {/* Row 2: Styled loan picker */}
+                        <CustomSelect
                           value={item.matchedLoanId ?? ''}
-                          onChange={(e) => {
-                            if (e.target.value === '__new_loan__') {
+                          onChange={(val) => {
+                            if (val === '__new_loan__') {
                               if (onRequestNewLoanFromSms) {
                                 onClose();
                                 onRequestNewLoanFromSms(item);
                               }
                               return;
                             }
-                            const loanId = e.target.value || null;
+                            const loanId = val || null;
                             updateCandidate(item.id, {
                               matchedLoanId: loanId,
                               selected: Boolean(loanId && item.amount && !isDebit),
                             });
                           }}
-                          className="w-full rounded-lg border border-border-subtle bg-surface px-2.5 py-1.5 text-xs font-medium text-ink outline-none focus:border-jade"
-                        >
-                          <option value="">Assign loan...</option>
-                          {onRequestNewLoanFromSms && !isDebit && (
-                            <option value="__new_loan__">+ New Loan</option>
-                          )}
-                          {activeLoans.map((loan) => (
-                            <option key={loan.id} value={loan.id}>
-                              {loan.borrowerName} ({formatCurrency(loan.dailyInstallment, currencySymbol)}/d)
-                            </option>
-                          ))}
-                        </select>
+                          ariaLabel="Assign loan"
+                          options={loanOptions}
+                          placeholder="Assign loan..."
+                          className="w-full rounded-lg border border-border-subtle bg-surface px-2.5 py-1.5 text-[11px] font-medium text-ink focus:border-jade focus:ring-2 focus:ring-jade/15"
+                        />
 
-                        {/* Row 3: Clean 1-line preview */}
-                        <p className="truncate text-[11px] text-ink-muted" title={item.rawMessage}>
-                          {item.rawMessage}
-                        </p>
+                        {/* Expandable full message + inline amount/date edits */}
+                        {isExpanded && (
+                          <div className="space-y-2 rounded-lg border border-border-subtle/70 bg-canvas/65 p-2">
+                            <p className="whitespace-pre-wrap break-words font-mono text-[10px] leading-relaxed text-ink-secondary select-text">
+                              {item.rawMessage}
+                            </p>
+                            <div className="flex flex-wrap items-center gap-2 border-t border-border-subtle/60 pt-1.5">
+                              <label className="flex items-center gap-1 text-[10px] font-medium text-ink-muted">
+                                {currencySymbol}
+                                <input
+                                  type="number"
+                                  step="any"
+                                  min="0"
+                                  value={item.amount ?? ''}
+                                  onChange={(e) => {
+                                    const val = Number.parseFloat(e.target.value);
+                                    updateCandidate(item.id, {
+                                      amount: Number.isFinite(val) ? val : null,
+                                    });
+                                  }}
+                                  className="w-20 rounded-md border border-border-subtle bg-surface px-1.5 py-0.5 text-[11px] font-semibold text-ink tabular-nums outline-none focus:border-jade"
+                                  aria-label="Edit amount"
+                                />
+                              </label>
+                              <input
+                                type="date"
+                                value={item.date}
+                                onChange={(e) =>
+                                  updateCandidate(item.id, { date: e.target.value })
+                                }
+                                className="rounded-md border border-border-subtle bg-surface px-1.5 py-0.5 text-[10px] text-ink tabular-nums outline-none focus:border-jade"
+                                aria-label="Edit date"
+                              />
+                              {item.ref && (
+                                <span className="truncate font-mono text-[9px] text-ink-muted">
+                                  Ref {item.ref}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        )}
 
                         {/* Auto-split indicator */}
                         {item.allocations && item.allocations.length >= 2 && (

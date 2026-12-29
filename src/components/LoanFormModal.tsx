@@ -23,7 +23,12 @@ import {
   readSavedScanFrom,
   triggerNativeSmsScan,
 } from '../lib/nativeBridge';
-import { mergeKeywords, parseFirstInstallmentMessage } from '../lib/smsParser';
+import {
+  ExtraSplitPlan,
+  analyzeExtraSplitsForNewLoan,
+  mergeKeywords,
+  parseFirstInstallmentMessage,
+} from '../lib/smsParser';
 import { CustomSelect, CustomSelectOption } from './CustomSelect';
 
 export interface LoanFormPrefill {
@@ -39,12 +44,13 @@ export interface LoanFormPrefill {
 
 interface LoanFormModalProps {
   existingLoan?: Loan | null;
+  allLoans?: Loan[];
   prefill?: LoanFormPrefill | null;
   currencySymbol: string;
   defaultAllowedMissedPerMonth: number;
   defaultCutoffTime?: string;
   onClose: () => void;
-  onSave: (loan: Loan) => void;
+  onSave: (loan: Loan, splitPlans?: ExtraSplitPlan[]) => void;
 }
 
 interface LoanPlan {
@@ -95,6 +101,7 @@ function suggestPlanForPrincipal(principal: number): { tenureDays: number; total
 
 export function LoanFormModal({
   existingLoan,
+  allLoans = [],
   prefill = null,
   currencySymbol,
   defaultAllowedMissedPerMonth,
@@ -277,6 +284,60 @@ export function LoanFormModal({
     };
   }, [selectedPlan, principalStr, tenureDaysStr, totalStr, startDate]);
 
+  const [uncheckedSplitIds, setUncheckedSplitIds] = useState<Set<string>>(() => new Set());
+
+  const extraAnalysis = useMemo(() => {
+    if (isEditing || allLoans.length === 0) {
+      return { splitPlans: [] as ExtraSplitPlan[], duplicateFirstSmsMatch: null };
+    }
+    return analyzeExtraSplitsForNewLoan(
+      allLoans,
+      {
+        borrowerName,
+        businessName,
+        phone,
+        matchKeywords: keywords,
+        dailyInstallment: preview.dailyInstallment,
+        startDate,
+        tenureDays: preview.tenureDays,
+      },
+      parsedFirstSms
+        ? {
+            date: parsedFirstSms.date,
+            amount: parsedFirstSms.amount,
+            ref: parsedFirstSms.ref,
+            keys: parsedFirstSms.keys,
+            direction: parsedFirstSms.direction,
+          }
+        : null,
+    );
+  }, [
+    isEditing,
+    allLoans,
+    borrowerName,
+    businessName,
+    phone,
+    keywords,
+    preview.dailyInstallment,
+    preview.tenureDays,
+    startDate,
+    parsedFirstSms,
+  ]);
+
+  const selectedSplitPlans = useMemo(
+    () => extraAnalysis.splitPlans.filter((pl) => !uncheckedSplitIds.has(pl.id)),
+    [extraAnalysis.splitPlans, uncheckedSplitIds],
+  );
+
+  function toggleSplitPlan(id: string) {
+    setUncheckedSplitIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
   function handlePlanChange(planId: string) {
     setSelectedPlanId(planId);
     setError('');
@@ -352,9 +413,11 @@ export function LoanFormModal({
     const payments: PaymentEntry[] = [...(existingLoan?.payments ?? [])];
 
     // Optionally record the selected/pasted 1st installment SMS payment right away (duplicate-safe).
+    // Never double-log when this exact SMS is already logged on a matched existing loan.
     if (
       parsedFirstSms &&
       recordFirstSmsPayment &&
+      !extraAnalysis.duplicateFirstSmsMatch &&
       parsedFirstSms.direction !== 'debit' &&
       parsedFirstSms.amount &&
       parsedFirstSms.amount > 0
@@ -405,7 +468,7 @@ export function LoanFormModal({
       updatedAt: nowISO,
     });
 
-    onSave(loan);
+    onSave(loan, !isEditing && selectedSplitPlans.length > 0 ? selectedSplitPlans : undefined);
     onClose();
   }
 
@@ -805,20 +868,82 @@ export function LoanFormModal({
                         <Sparkles className="h-2.5 w-2.5" /> Use {parsedFirstSms.date}
                       </button>
                     )}
-                    {parsedFirstSms.amount && parsedFirstSms.direction !== 'debit' && (
-                      <label className="inline-flex items-center gap-1.5 font-medium text-ink cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={recordFirstSmsPayment}
-                          onChange={(e) => setRecordFirstSmsPayment(e.target.checked)}
-                          className="rounded accent-jade"
-                        />
-                        Log {formatCurrency(parsedFirstSms.amount, currencySymbol)} ({parsedFirstSms.date})
-                      </label>
-                    )}
+                    {parsedFirstSms.amount &&
+                      parsedFirstSms.direction !== 'debit' &&
+                      (extraAnalysis.duplicateFirstSmsMatch ? (
+                        <span className="text-[10px] font-semibold text-amber-accent">
+                          Already on {extraAnalysis.duplicateFirstSmsMatch.borrowerName}
+                          {extraAnalysis.splitPlans.some((pl) => pl.isSameAsFirstSms)
+                            ? ' (split below)'
+                            : ' (skipped)'}
+                        </span>
+                      ) : (
+                        <label className="inline-flex items-center gap-1.5 font-medium text-ink cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={recordFirstSmsPayment}
+                            onChange={(e) => setRecordFirstSmsPayment(e.target.checked)}
+                            className="rounded accent-jade"
+                          />
+                          Log {formatCurrency(parsedFirstSms.amount, currencySymbol)} ({parsedFirstSms.date})
+                        </label>
+                      ))}
                   </div>
                 </div>
               )}
+            </div>
+          )}
+
+          {!isEditing && extraAnalysis.splitPlans.length > 0 && (
+            <div className="rounded-2xl border border-amber-200 bg-amber-soft/45 p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-bold text-ink">
+                  Split overlapping extra payment{extraAnalysis.splitPlans.length > 1 ? 's' : ''}
+                </span>
+                <span className="text-[10px] font-semibold text-amber-accent tabular-nums">
+                  {formatCurrency(
+                    selectedSplitPlans.reduce((sum, pl) => sum + pl.moveAmount, 0),
+                    currencySymbol,
+                  )}{' '}
+                  selected
+                </span>
+              </div>
+              <div className="divide-y divide-amber-200/70 overflow-hidden rounded-xl border border-amber-200/80 bg-surface">
+                {extraAnalysis.splitPlans.map((pl) => {
+                  const checked = !uncheckedSplitIds.has(pl.id);
+                  return (
+                    <label
+                      key={pl.id}
+                      className="flex cursor-pointer items-center gap-2.5 px-2.5 py-2 text-[11px] transition hover:bg-amber-soft/20"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => toggleSplitPlan(pl.id)}
+                        className="h-3.5 w-3.5 shrink-0 rounded accent-jade"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center justify-between gap-x-2 tabular-nums">
+                          <span className="font-semibold text-ink">
+                            {formatDisplayDate(pl.date, { omitYear: true })} · {pl.donorBorrowerName}
+                          </span>
+                          <span className="font-bold text-jade">
+                            Move {formatCurrency(pl.moveAmount, currencySymbol)}
+                          </span>
+                        </div>
+                        <div className="text-[10px] text-ink-muted tabular-nums">
+                          From {formatCurrency(pl.originalAmount, currencySymbol)} ({pl.source.toUpperCase()})
+                          {' · '}
+                          {pl.donorKeepsAmount > 0.01
+                            ? `keeps ${formatCurrency(pl.donorKeepsAmount, currencySymbol)}`
+                            : 'moves full entry'}
+                          {pl.isSameAsFirstSms ? ' · avoids duplicate' : ''}
+                        </div>
+                      </div>
+                    </label>
+                  );
+                })}
+              </div>
             </div>
           )}
 

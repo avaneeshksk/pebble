@@ -1328,9 +1328,9 @@ export function App() {
               <button
                 type="button"
                 onClick={() => setShowConvertCashModal(true)}
-                className="inline-flex h-8 shrink-0 items-center gap-1 rounded-xl bg-jade px-2.5 text-xs font-semibold text-white shadow-xs hover:bg-jade-hover active:scale-[0.98] tabular-nums"
+                className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-xl border border-border-subtle bg-surface px-2.5 text-[11px] font-semibold text-ink transition hover:border-border-strong hover:bg-surface-muted active:scale-[0.98] tabular-nums"
               >
-                <ArrowRightLeft className="h-3.5 w-3.5" />
+                <ArrowRightLeft className="h-3 w-3 text-ink-muted" />
                 <span>
                   {unconvertedCash.count > 0
                     ? `Convert Cash · ${formatCurrency(unconvertedCash.total, preferences.currencySymbol)}`
@@ -1371,9 +1371,9 @@ export function App() {
                     setLoanPrefill(null);
                     setShowLoanModal(true);
                   }}
-                  className="inline-flex h-9 items-center gap-1 rounded-xl bg-jade px-3 text-xs font-semibold text-white shadow-xs hover:bg-jade-hover active:scale-[0.98]"
+                  className="inline-flex h-9 items-center gap-1 rounded-xl border border-border-subtle bg-surface px-3 text-xs font-semibold text-ink transition hover:border-border-strong hover:bg-surface-muted active:scale-[0.98]"
                 >
-                  <Plus className="h-4 w-4" />
+                  <Plus className="h-3.5 w-3.5 text-ink-muted" />
                   <span>Loan</span>
                 </button>
                 <button

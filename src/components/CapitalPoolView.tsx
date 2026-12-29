@@ -41,6 +41,7 @@ export function CapitalPoolView({
 }: CapitalPoolViewProps) {
   const [raisedExpanded, setRaisedExpanded] = useState(false);
   const [poolExpanded, setPoolExpanded] = useState(false);
+  const [pnlExpanded, setPnlExpanded] = useState(false);
   const [expandedMonth, setExpandedMonth] = useState<string | null>(null);
   const [expandedWeek, setExpandedWeek] = useState<string | null>(null);
   const [expandedPnLMonth, setExpandedPnLMonth] = useState<string | null>(null);
@@ -943,8 +944,35 @@ export function CapitalPoolView({
           </div>
         </div>
 
-        {/* Monthly P&L Rows (compact collapsed row; rich visual grid inside expanded panel) */}
-        <div className="divide-y divide-border-subtle">
+        {/* Expandable Monthly P&L Toggle */}
+        <button
+          type="button"
+          onClick={() => {
+            setPnlExpanded((prev) => {
+              if (prev) setExpandedPnLMonth(null);
+              return !prev;
+            });
+          }}
+          aria-expanded={pnlExpanded}
+          className="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left transition hover:bg-surface-muted/40"
+        >
+          <div className="flex items-center gap-1.5">
+            <span className="text-xs font-bold text-ink">Monthly P&amp;L</span>
+            <span className="rounded-full bg-surface-muted px-1.5 py-px text-[9px] font-semibold text-ink-secondary tabular-nums">
+              {analytics.expectedMonthlyPnL.length}{' '}
+              {analytics.expectedMonthlyPnL.length === 1 ? 'month' : 'months'}
+            </span>
+          </div>
+          <ChevronDown
+            className={`h-4 w-4 text-ink-muted transition-transform duration-200 ${
+              pnlExpanded ? 'rotate-180 text-ink' : ''
+            }`}
+          />
+        </button>
+
+        {/* Monthly P&L Rows (compact collapsed row; unified breakdown inside expanded panel) */}
+        {pnlExpanded && (
+        <div className="divide-y divide-border-subtle border-t border-border-subtle">
           {analytics.expectedMonthlyPnL.map((row) => {
             const isOpen = expandedPnLMonth === row.month;
             const totalDeductions = row.totalExpenses + row.waivedLoss;
@@ -1174,6 +1202,7 @@ export function CapitalPoolView({
             );
           })}
         </div>
+        )}
       </section>
 
       {/* Modals */}

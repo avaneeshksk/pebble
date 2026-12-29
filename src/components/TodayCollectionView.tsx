@@ -389,15 +389,7 @@ export function TodayCollectionView({
 
                       {/* Subtle detail line */}
                       <div className="mt-1 space-y-0.5 text-[10px] text-ink-muted tabular-nums">
-                        {row.collectedAmount > 0 && (
-                          <div>
-                            P {formatCurrency(row.principalCollected, currencySymbol)} · I{' '}
-                            <span className="font-semibold text-jade">
-                              {formatCurrency(row.interestCollected, currencySymbol)}
-                            </span>
-                            {row.loan.businessName ? ` · ${row.loan.businessName}` : ''}
-                          </div>
-                        )}
+                        {row.loan.businessName && <div>{row.loan.businessName}</div>}
                         {row.entry?.isCatchup &&
                           row.entry.coveredDays &&
                           row.entry.coveredDays.length > 0 && (

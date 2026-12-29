@@ -179,7 +179,7 @@ export function LoanCard({
           : 'border-border-subtle shadow-[0_1px_3px_rgba(20,32,27,0.04)] hover:border-border-strong'
       } ${isArchived ? 'opacity-70' : ''}`}
     >
-      {/* Collapsed Header Row */}
+      {/* Collapsed Header Row (compact, slim layout) */}
       <div
         role="button"
         tabIndex={0}
@@ -191,68 +191,114 @@ export function LoanCard({
             onToggleExpand();
           }
         }}
-        className="flex flex-col gap-2.5 px-3.5 py-3 sm:px-4 sm:py-3.5 md:flex-row md:items-center md:justify-between md:gap-4"
+        className="flex flex-col gap-1.5 px-3 py-2 sm:px-3.5 sm:py-2.5 md:flex-row md:items-center md:justify-between md:gap-4"
       >
-        {/* Left: Avatar + Name + From/To Effective Dates */}
-        <div className="flex min-w-0 items-center gap-3 md:w-[38%]">
-          <div
-            className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-xs font-bold ${getAvatarClass(
-              loan.borrowerName,
-            )}`}
-          >
-            {getInitials(loan.borrowerName)}
+        {/* Top Row on mobile / Left on desktop: Avatar + Name + Dates (+ Action/Chevron on mobile) */}
+        <div className="flex min-w-0 items-center justify-between gap-2 md:w-[39%]">
+          <div className="flex min-w-0 flex-1 items-center gap-2.5">
+            <div
+              className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[11px] font-bold ${getAvatarClass(
+                loan.borrowerName,
+              )}`}
+            >
+              {getInitials(loan.borrowerName)}
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-1">
+                <h3 className="truncate text-[13px] font-bold leading-tight text-ink">
+                  {loan.borrowerName}
+                </h3>
+                {isArchived ? (
+                  <span className="rounded-full bg-surface-muted px-1.5 py-px text-[8px] font-semibold uppercase text-ink-muted">
+                    Archived
+                  </span>
+                ) : isDone ? (
+                  <span className="inline-flex items-center gap-0.5 rounded-full bg-jade-soft px-1.5 py-px text-[8px] font-semibold uppercase text-jade">
+                    <CheckCircle2 className="h-2.5 w-2.5" /> Done
+                  </span>
+                ) : metrics.graceExceeded ? (
+                  <span className="inline-flex items-center gap-0.5 rounded-full bg-rose-soft px-1.5 py-px text-[8px] font-semibold uppercase text-rose-accent">
+                    <AlertCircle className="h-2.5 w-2.5" /> Over Grace
+                  </span>
+                ) : null}
+              </div>
+              <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0 text-[10px] text-ink-muted tabular-nums">
+                <span className="inline-flex items-center gap-0.5 font-medium text-ink-secondary">
+                  <Calendar className="h-2.5 w-2.5 text-ink-muted" />
+                  {formatDisplayDate(loan.startDate, { omitYear: true })} →{' '}
+                  {formatDisplayDate(metrics.effectiveEndDate, { omitYear: true })}
+                </span>
+                {shiftBadge && (
+                  <span
+                    className={`rounded px-1 py-px text-[8px] font-bold ${
+                      metrics.tenureShiftDays > 0
+                        ? 'bg-rose-soft text-rose-accent'
+                        : 'bg-jade-soft text-jade'
+                    }`}
+                  >
+                    {shiftBadge}
+                  </span>
+                )}
+                {loan.businessName && (
+                  <span className="hidden truncate sm:inline">· {loan.businessName}</span>
+                )}
+              </div>
+            </div>
           </div>
-          <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <h3 className="truncate text-sm font-bold text-ink">{loan.borrowerName}</h3>
-              {isArchived ? (
-                <span className="rounded-full bg-surface-muted px-1.5 py-px text-[9px] font-semibold uppercase text-ink-muted">
-                  Archived
-                </span>
-              ) : isDone ? (
-                <span className="inline-flex items-center gap-0.5 rounded-full bg-jade-soft px-1.5 py-px text-[9px] font-semibold uppercase text-jade">
-                  <CheckCircle2 className="h-2.5 w-2.5" /> Done
-                </span>
-              ) : metrics.graceExceeded ? (
-                <span className="inline-flex items-center gap-0.5 rounded-full bg-rose-soft px-1.5 py-px text-[9px] font-semibold uppercase text-rose-accent">
-                  <AlertCircle className="h-2.5 w-2.5" /> Over Grace
-                </span>
-              ) : null}
-            </div>
-            <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-ink-muted tabular-nums">
-              <span className="inline-flex items-center gap-1 font-medium text-ink-secondary">
-                <Calendar className="h-3 w-3 text-ink-muted" />
-                {formatDisplayDate(loan.startDate, { omitYear: true })} →{' '}
-                {formatDisplayDate(metrics.effectiveEndDate, { omitYear: true })}
+
+          {/* Mobile inline Quick Action + Chevron */}
+          <div className="flex shrink-0 items-center gap-1.5 md:hidden">
+            {isDone ? (
+              <span className="inline-flex items-center gap-0.5 rounded-lg bg-jade-soft px-2 py-1 text-[10px] font-semibold text-jade">
+                <Check className="h-2.5 w-2.5" /> Settled
               </span>
-              {shiftBadge && (
-                <span
-                  className={`rounded px-1 py-px text-[9px] font-bold ${
-                    metrics.tenureShiftDays > 0
-                      ? 'bg-rose-soft text-rose-accent'
-                      : 'bg-jade-soft text-jade'
-                  }`}
-                >
-                  {shiftBadge}
-                </span>
-              )}
-              {loan.businessName && (
-                <span className="hidden truncate sm:inline">· {loan.businessName}</span>
-              )}
-            </div>
+            ) : metrics.todayStatus === 'paid' || metrics.todayStatus === 'overpaid' ? (
+              <span className="inline-flex items-center gap-0.5 rounded-lg bg-jade-soft px-2 py-1 text-[10px] font-semibold text-jade tabular-nums">
+                <Check className="h-2.5 w-2.5" />{' '}
+                {formatCurrency(metrics.todayPaidAmount, currencySymbol)}
+              </span>
+            ) : canQuickPayToday ? (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onQuickMarkPaid(loan, todayDateISO);
+                }}
+                className="inline-flex items-center gap-0.5 rounded-lg bg-jade px-2 py-1 text-[10px] font-semibold text-white transition hover:bg-jade-hover active:scale-[0.98] tabular-nums"
+              >
+                <Check className="h-2.5 w-2.5" />
+                {metrics.todayStatus === 'partial'
+                  ? `Pay ${formatCurrency(loan.dailyInstallment - metrics.todayPaidAmount, currencySymbol)}`
+                  : `Mark ${formatCurrency(loan.dailyInstallment, currencySymbol)}`}
+              </button>
+            ) : null}
+
+            <span
+              className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-border-subtle bg-surface-muted/70 text-ink-secondary transition-transform duration-200 ${
+                expanded ? 'rotate-180 border-border-strong text-ink' : ''
+              }`}
+              aria-hidden="true"
+            >
+              <ChevronDown className="h-3 w-3" />
+            </span>
           </div>
         </div>
 
-        {/* Middle: Compact Progress Bar */}
-        <div className="flex-1 md:max-w-[290px]">
-          <div className="flex items-baseline justify-between gap-2 text-[11px] tabular-nums">
-            <span className="font-semibold text-ink">
+        {/* Bottom Row on mobile / Middle on desktop: Compact Progress Bar + Plan */}
+        <div className="flex-1 md:max-w-[320px]">
+          <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 text-[10px] tabular-nums">
+            <span className="min-w-0 font-semibold text-ink">
               {formatInstallmentCount(metrics.installmentsPaid)}/{loan.tenureDays}{' '}
               <span className="font-normal text-ink-muted">
                 · {formatCurrency(loan.dailyInstallment, currencySymbol)}/d
               </span>
+              <span className="font-normal text-ink-muted">
+                {' '}
+                · P {formatCurrency(loan.principal, currencySymbol)} ·{' '}
+                {formatPercent(metrics.monthlyInterestRate)}/mo
+              </span>
             </span>
-            <span className="font-semibold text-ink">
+            <span className="shrink-0 font-semibold text-ink">
               {formatCurrency(metrics.totalReceived, currencySymbol)}
               <span className="font-normal text-ink-muted">
                 /{formatCurrency(loan.totalRepayable, currencySymbol)}
@@ -271,21 +317,17 @@ export function LoanCard({
               }}
             />
           </div>
-          <div className="mt-1 text-[10px] text-ink-muted tabular-nums">
-            P {formatCurrency(loan.principal, currencySymbol)} ·{' '}
-            {formatPercent(metrics.monthlyInterestRate)}/mo
-          </div>
         </div>
 
-        {/* Right: Quick Action + Chevron */}
-        <div className="flex items-center justify-between gap-2 md:justify-end">
+        {/* Desktop Right: Quick Action + Chevron */}
+        <div className="hidden items-center justify-end gap-2 md:flex">
           <div className="flex items-center gap-2">
             {isDone ? (
-              <span className="inline-flex items-center gap-1 rounded-lg bg-jade-soft px-2.5 py-1 text-[11px] font-semibold text-jade">
+              <span className="inline-flex items-center gap-1 rounded-lg bg-jade-soft px-2 py-1 text-[10px] font-semibold text-jade">
                 <Check className="h-3 w-3" /> Settled
               </span>
             ) : metrics.todayStatus === 'paid' || metrics.todayStatus === 'overpaid' ? (
-              <span className="inline-flex items-center gap-1 rounded-lg bg-jade-soft px-2.5 py-1 text-[11px] font-semibold text-jade tabular-nums">
+              <span className="inline-flex items-center gap-1 rounded-lg bg-jade-soft px-2 py-1 text-[10px] font-semibold text-jade tabular-nums">
                 <Check className="h-3 w-3" />{' '}
                 {formatCurrency(metrics.todayPaidAmount, currencySymbol)}
               </span>
@@ -296,7 +338,7 @@ export function LoanCard({
                   e.stopPropagation();
                   onQuickMarkPaid(loan, todayDateISO);
                 }}
-                className="inline-flex items-center gap-1 rounded-lg bg-jade px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-jade-hover active:scale-[0.98] tabular-nums"
+                className="inline-flex items-center gap-1 rounded-lg bg-jade px-2 py-1 text-[10px] font-semibold text-white transition hover:bg-jade-hover active:scale-[0.98] tabular-nums"
               >
                 <Check className="h-3 w-3" />
                 {metrics.todayStatus === 'partial'
@@ -307,12 +349,12 @@ export function LoanCard({
           </div>
 
           <span
-            className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-border-subtle bg-surface-muted/70 text-ink-secondary transition-transform duration-200 ${
+            className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-border-subtle bg-surface-muted/70 text-ink-secondary transition-transform duration-200 ${
               expanded ? 'rotate-180 border-border-strong text-ink' : ''
             }`}
             aria-hidden="true"
           >
-            <ChevronDown className="h-3.5 w-3.5" />
+            <ChevronDown className="h-3 w-3" />
           </span>
         </div>
       </div>

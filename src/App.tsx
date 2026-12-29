@@ -1585,7 +1585,7 @@ export function App() {
             </div>
           </div>
         ) : (
-          <div className="space-y-2.5">
+          <div className="space-y-2">
             {visibleLoans.map((item) => (
               <LoanCard
                 key={item.loan.id}

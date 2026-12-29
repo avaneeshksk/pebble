@@ -51,11 +51,11 @@ interface LoanPlan {
 }
 
 const LOAN_PLANS: LoanPlan[] = [
-  { id: 'p_10k', principal: 10000, tenureDays: 60, totalRepayable: 11000 },
-  { id: 'p_15k', principal: 15000, tenureDays: 60, totalRepayable: 16500 },
-  { id: 'p_20k', principal: 20000, tenureDays: 60, totalRepayable: 22000 },
-  { id: 'p_30k', principal: 30000, tenureDays: 60, totalRepayable: 33000 },
-  { id: 'p_40k', principal: 40000, tenureDays: 60, totalRepayable: 44000 },
+  { id: 'p_10k', principal: 10000, tenureDays: 60, totalRepayable: 12000 },
+  { id: 'p_15k', principal: 15000, tenureDays: 60, totalRepayable: 18000 },
+  { id: 'p_20k', principal: 20000, tenureDays: 60, totalRepayable: 24000 },
+  { id: 'p_30k', principal: 30000, tenureDays: 60, totalRepayable: 36000 },
+  { id: 'p_40k', principal: 40000, tenureDays: 60, totalRepayable: 48000 },
   { id: 'p_50k', principal: 50000, tenureDays: 60, totalRepayable: 60000 },
   { id: 'p_57k', principal: 57300, tenureDays: 70, totalRepayable: 70000 },
   { id: 'p_64k', principal: 64600, tenureDays: 80, totalRepayable: 80000 },
@@ -85,8 +85,8 @@ function suggestPlanForPrincipal(principal: number): { tenureDays: number; total
   if (!Number.isFinite(principal) || principal <= 0) return null;
   const high = HIGH_VALUE_PLANS.get(Math.round(principal));
   if (high) return high;
-  if (principal < 50000) {
-    return { tenureDays: 60, totalRepayable: round2(principal * 1.1) };
+  if (principal <= 50000) {
+    return { tenureDays: 60, totalRepayable: round2(principal * 1.2) };
   }
   return null;
 }
@@ -537,7 +537,7 @@ export function LoanFormModal({
                       setTotalStr(e.target.value);
                       setError('');
                     }}
-                    placeholder="e.g. 22000"
+                    placeholder="e.g. 24000"
                     className="mt-1 w-full rounded-xl border border-jade/40 bg-surface px-3 py-2 text-sm font-semibold text-jade tabular-nums outline-none transition focus:border-jade focus:ring-2 focus:ring-jade/15"
                   />
                 </div>

@@ -1,5 +1,5 @@
 import { FormEvent, useEffect, useMemo, useState } from 'react';
-import { ArrowRightLeft, Check, X } from 'lucide-react';
+import { ArrowRightLeft, Check, ChevronDown, ChevronRight, X } from 'lucide-react';
 import { Loan, PaymentEntry } from '../types';
 import { formatDisplayDate } from '../lib/date';
 import { formatCurrency, round2 } from '../lib/loanMath';
@@ -29,6 +29,16 @@ interface ConvertCashModalProps {
     tag: 'C' | 'L',
     info: string,
   ) => void;
+  onUndoCashConversion?: (loan: Loan, paymentId: string) => void;
+}
+
+interface ConversionGroup {
+  groupKey: string;
+  tag: 'C' | 'L';
+  info: string;
+  latestDate: string;
+  total: number;
+  items: CashEntryItem[];
 }
 
 export function ConvertCashModal({
@@ -36,6 +46,7 @@ export function ConvertCashModal({
   currencySymbol,
   onClose,
   onConfirmConvert,
+  onUndoCashConversion,
 }: ConvertCashModalProps) {
   const isNative = useMemo(() => isAndroidNativeApp(), []);
   const [mode, setMode] = useState<'C' | 'L'>('C');
@@ -45,6 +56,7 @@ export function ConvertCashModal({
   const [selectedLoanId, setSelectedLoanId] = useState('');
   const [customNote, setCustomNote] = useState('');
   const [error, setError] = useState('');
+  const [expandedGroupKey, setExpandedGroupKey] = useState<string | null>(null);
 
   // All unconverted CASH paid entries across non-archived loans (newest first)
   const cashItems = useMemo<CashEntryItem[]>(() => {
@@ -69,10 +81,64 @@ export function ConvertCashModal({
     });
   }, [loans]);
 
-  // All selected by default
+  // Previously converted CASH entries grouped by tag + info (newest first)
+  const conversionGroups = useMemo<ConversionGroup[]>(() => {
+    const map = new Map<string, ConversionGroup>();
+    for (const loan of loans) {
+      if (loan.status === 'archived') continue;
+      for (const entry of loan.payments) {
+        if (
+          entry.status === 'paid' &&
+          entry.source === 'manual' &&
+          entry.amount > 0 &&
+          (entry.convertedTag === 'C' || entry.convertedTag === 'L')
+        ) {
+          const tag = entry.convertedTag;
+          const info = (entry.convertedInfo || '').trim();
+          const groupKey = `${tag}::${info || entry.date}`;
+          let grp = map.get(groupKey);
+          if (!grp) {
+            grp = {
+              groupKey,
+              tag,
+              info,
+              latestDate: entry.date,
+              total: 0,
+              items: [],
+            };
+            map.set(groupKey, grp);
+          }
+          if (entry.date > grp.latestDate) grp.latestDate = entry.date;
+          grp.total = round2(grp.total + entry.amount);
+          grp.items.push({ loan, entry, key: `${loan.id}::${entry.id}` });
+        }
+      }
+    }
+    return Array.from(map.values())
+      .map((g) => ({
+        ...g,
+        items: g.items.sort((a, b) => b.entry.date.localeCompare(a.entry.date)),
+      }))
+      .sort((a, b) => b.latestDate.localeCompare(a.latestDate));
+  }, [loans]);
+
+  // All selected by default; prune keys that become converted
   const [selectedKeys, setSelectedKeys] = useState<Set<string>>(
     () => new Set(cashItems.map((i) => i.key)),
   );
+
+  useEffect(() => {
+    const valid = new Set(cashItems.map((i) => i.key));
+    setSelectedKeys((prev) => {
+      let changed = false;
+      const next = new Set<string>();
+      for (const k of prev) {
+        if (valid.has(k)) next.add(k);
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, [cashItems]);
 
   // Load recent credit messages on Android for UPI deposit matching
   useEffect(() => {
@@ -464,6 +530,101 @@ export function ConvertCashModal({
             </p>
 
             {error && <p className="text-xs font-medium text-rose-accent">{error}</p>}
+
+            {/* Previous conversions history */}
+            {conversionGroups.length > 0 && (
+              <div className="border-t border-border-subtle pt-3">
+                <div className="mb-1.5 flex items-center justify-between text-[11px]">
+                  <span className="font-semibold text-ink-secondary">
+                    Previous conversions ({conversionGroups.reduce((s, g) => s + g.items.length, 0)})
+                  </span>
+                </div>
+
+                <ul className="divide-y divide-border-subtle overflow-hidden rounded-xl border border-border-subtle bg-canvas/50">
+                  {conversionGroups.map((grp) => {
+                    const isOpen = expandedGroupKey === grp.groupKey;
+                    const title =
+                      grp.info ||
+                      (grp.tag === 'C' ? 'Converted to UPI' : 'Converted to Loaned');
+                    return (
+                      <li key={grp.groupKey} className="bg-surface/70">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExpandedGroupKey(isOpen ? null : grp.groupKey)
+                          }
+                          className="flex w-full items-center justify-between gap-2 px-2.5 py-2 text-left text-xs transition hover:bg-surface-muted/40"
+                        >
+                          <div className="flex min-w-0 items-center gap-1.5">
+                            {isOpen ? (
+                              <ChevronDown className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
+                            ) : (
+                              <ChevronRight className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
+                            )}
+                            <span
+                              className={`shrink-0 rounded px-1 py-px text-[9px] font-bold ${
+                                grp.tag === 'C'
+                                  ? 'bg-indigo-soft text-indigo-accent'
+                                  : 'bg-amber-soft text-amber-accent'
+                              }`}
+                            >
+                              {grp.tag}
+                            </span>
+                            <div className="min-w-0">
+                              <div className="truncate font-semibold text-ink">
+                                {title}
+                              </div>
+                              <div className="text-[10px] text-ink-muted tabular-nums">
+                                {grp.items.length}{' '}
+                                {grp.items.length === 1 ? 'entry' : 'entries'} ·{' '}
+                                {formatDisplayDate(grp.latestDate, { omitYear: true })}
+                              </div>
+                            </div>
+                          </div>
+                          <span className="shrink-0 font-bold text-ink tabular-nums">
+                            {formatCurrency(grp.total, currencySymbol)}
+                          </span>
+                        </button>
+
+                        {isOpen && (
+                          <ul className="divide-y divide-border-subtle/70 border-t border-border-subtle/70 bg-canvas/40 px-2.5 py-1">
+                            {grp.items.map(({ loan, entry, key }) => (
+                              <li
+                                key={key}
+                                className="flex items-center justify-between gap-2 py-1.5 text-[11px] tabular-nums"
+                              >
+                                <div className="min-w-0 truncate">
+                                  <span className="font-semibold text-ink">
+                                    {loan.borrowerName}
+                                  </span>
+                                  <span className="ml-1.5 text-[10px] text-ink-muted">
+                                    {formatDisplayDate(entry.date, { omitYear: true })}
+                                  </span>
+                                </div>
+                                <div className="flex shrink-0 items-center gap-2">
+                                  <span className="font-semibold text-ink">
+                                    {formatCurrency(entry.amount, currencySymbol)}
+                                  </span>
+                                  {onUndoCashConversion && (
+                                    <button
+                                      type="button"
+                                      onClick={() => onUndoCashConversion(loan, entry.id)}
+                                      className="text-[10px] font-semibold text-jade hover:underline"
+                                    >
+                                      Undo
+                                    </button>
+                                  )}
+                                </div>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            )}
           </div>
 
           <div className="flex items-center justify-end gap-2 border-t border-border-subtle px-5 py-3">

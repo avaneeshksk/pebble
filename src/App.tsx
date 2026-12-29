@@ -1752,6 +1752,7 @@ export function App() {
           currencySymbol={preferences.currencySymbol}
           onClose={() => setShowConvertCashModal(false)}
           onConfirmConvert={handleConvertCashEntries}
+          onUndoCashConversion={handleUndoCashConversion}
         />
       )}
 

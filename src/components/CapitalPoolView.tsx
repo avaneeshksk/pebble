@@ -1,7 +1,6 @@
-import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
+import { FormEvent, useMemo, useState } from 'react';
 import {
   AlertTriangle,
-  ArrowRightLeft,
   CalendarClock,
   ChevronDown,
   ChevronRight,
@@ -22,15 +21,13 @@ import {
   getSourceRepaidAmount,
 } from '../lib/capitalMath';
 import { formatDisplayDate, formatWeekday } from '../lib/date';
-import { formatCurrency, formatPercent, generateId, round2 } from '../lib/loanMath';
+import { formatCurrency, formatPercent, generateId } from '../lib/loanMath';
 
 interface CapitalPoolViewProps {
   items: LoanWithMetrics[];
   capital: CapitalPoolData;
   todayISO: string;
   currencySymbol: string;
-  addSourceSignal: number;
-  onOpenConvertCash: () => void;
   onUpdateCapital: (next: CapitalPoolData) => void;
 }
 
@@ -41,8 +38,6 @@ export function CapitalPoolView({
   capital,
   todayISO,
   currencySymbol,
-  addSourceSignal,
-  onOpenConvertCash,
   onUpdateCapital,
 }: CapitalPoolViewProps) {
   const [raisedExpanded, setRaisedExpanded] = useState(false);
@@ -56,15 +51,6 @@ export function CapitalPoolView({
   const [repaySource, setRepaySource] = useState<CapitalSource | null>(null);
   const [expenseModalOpen, setExpenseModalOpen] = useState(false);
   const [confirmDeleteSourceId, setConfirmDeleteSourceId] = useState<string | null>(null);
-
-  const lastSignalRef = useRef(addSourceSignal);
-  useEffect(() => {
-    if (addSourceSignal > lastSignalRef.current) {
-      lastSignalRef.current = addSourceSignal;
-      setEditingSource(null);
-      setSourceModalOpen(true);
-    }
-  }, [addSourceSignal]);
 
   const analytics = useMemo(
     () => computeCapitalPoolAnalytics(items, capital, todayISO),
@@ -153,26 +139,6 @@ export function CapitalPoolView({
     });
   }
 
-  const unconvertedCash = useMemo(() => {
-    let total = 0;
-    let count = 0;
-    for (const { loan } of items) {
-      if (loan.status === 'archived') continue;
-      for (const p of loan.payments) {
-        if (
-          p.status === 'paid' &&
-          p.source === 'manual' &&
-          p.amount > 0 &&
-          !p.convertedTag
-        ) {
-          total += p.amount;
-          count += 1;
-        }
-      }
-    }
-    return { total: round2(total), count };
-  }, [items]);
-
   const spreadPct = analytics.avgLendingMonthlyRate - analytics.avgBorrowingMonthlyRate;
   const currentMonthKey = todayISO.slice(0, 7);
 
@@ -197,13 +163,14 @@ export function CapitalPoolView({
           </div>
           <button
             type="button"
-            onClick={onOpenConvertCash}
-            className="inline-flex items-center gap-1 rounded-md border border-border-subtle bg-surface px-2 py-0.5 text-[10px] font-semibold text-ink-secondary transition hover:border-jade hover:text-jade tabular-nums"
+            onClick={() => {
+              setEditingSource(null);
+              setSourceModalOpen(true);
+            }}
+            className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg bg-jade px-2.5 text-[11px] font-semibold text-white shadow-xs hover:bg-jade-hover active:scale-[0.98]"
           >
-            <ArrowRightLeft className="h-2.5 w-2.5" />
-            {unconvertedCash.count > 0
-              ? `Convert Cash · ${formatCurrency(unconvertedCash.total, currencySymbol)}`
-              : 'Convert Cash'}
+            <Plus className="h-3 w-3" />
+            <span>Capital</span>
           </button>
         </div>
 

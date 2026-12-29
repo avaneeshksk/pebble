@@ -8,6 +8,7 @@ import {
 import {
   AlertTriangle,
   ArrowLeft,
+  ArrowRightLeft,
   Calendar,
   ChevronLeft,
   ChevronRight,
@@ -42,6 +43,7 @@ import {
   computePortfolioSummary,
   formatCurrency,
   generateId,
+  round2,
   sanitizeLoanForFirestore,
 } from './lib/loanMath';
 import {
@@ -160,7 +162,6 @@ export function App() {
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [activeView, setActiveView] = useState<AppView>('home');
   const [todayViewDate, setTodayViewDate] = useState<string>(() => todayISO);
-  const [addCapitalSignal, setAddCapitalSignal] = useState<number>(0);
   const [capitalPool, setCapitalPool] = useState<CapitalPoolData>(() => loadLocalCapitalPool());
 
   const navigateToView = useCallback(
@@ -653,6 +654,26 @@ export function App() {
     () => getCashFlowEndDate(loansWithMetrics, todayISO),
     [loansWithMetrics, todayISO],
   );
+
+  const unconvertedCash = useMemo(() => {
+    let total = 0;
+    let count = 0;
+    for (const loan of loans) {
+      if (loan.status === 'archived') continue;
+      for (const p of loan.payments) {
+        if (
+          p.status === 'paid' &&
+          p.source === 'manual' &&
+          p.amount > 0 &&
+          !p.convertedTag
+        ) {
+          total += p.amount;
+          count += 1;
+        }
+      }
+    }
+    return { total: round2(total), count };
+  }, [loans]);
 
   const extraPaymentAlerts = useMemo(
     () =>
@@ -1306,11 +1327,13 @@ export function App() {
 
               <button
                 type="button"
-                onClick={() => setAddCapitalSignal((n) => n + 1)}
-                className="inline-flex h-8 shrink-0 items-center gap-1 rounded-xl bg-jade px-2.5 text-xs font-semibold text-white shadow-xs hover:bg-jade-hover active:scale-[0.98]"
+                onClick={() => setShowConvertCashModal(true)}
+                className="inline-flex shrink-0 items-center gap-1 rounded-md border border-border-subtle bg-surface px-2 py-0.5 text-[10px] font-semibold text-ink-secondary transition hover:border-jade hover:text-jade tabular-nums"
               >
-                <Plus className="h-3.5 w-3.5" />
-                <span>Capital</span>
+                <ArrowRightLeft className="h-2.5 w-2.5" />
+                {unconvertedCash.count > 0
+                  ? `Convert Cash · ${formatCurrency(unconvertedCash.total, preferences.currencySymbol)}`
+                  : 'Convert Cash'}
               </button>
             </>
           ) : (
@@ -1438,8 +1461,6 @@ export function App() {
             capital={capitalPool}
             todayISO={todayISO}
             currencySymbol={preferences.currencySymbol}
-            addSourceSignal={addCapitalSignal}
-            onOpenConvertCash={() => setShowConvertCashModal(true)}
             onUpdateCapital={(next) => void persistCapitalPool(next)}
           />
         ) : (

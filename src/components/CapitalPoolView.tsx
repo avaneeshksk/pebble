@@ -1,9 +1,8 @@
-import { FormEvent, useMemo, useState } from 'react';
+import { FormEvent, ReactElement, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   CalendarClock,
   ChevronDown,
-  ChevronRight,
   Edit3,
   Plus,
   Trash2,
@@ -56,14 +55,6 @@ export function CapitalPoolView({
     () => computeCapitalPoolAnalytics(items, capital, todayISO),
     [items, capital, todayISO],
   );
-
-  // Default current month open when Capital Pool expands (fallback to latest month)
-  const currentMonthStr = todayISO.slice(0, 7);
-  const activeExpandedMonth =
-    expandedMonth ??
-    (analytics.forecastMonths.some((m) => m.month === currentMonthStr)
-      ? currentMonthStr
-      : analytics.forecastMonths[analytics.forecastMonths.length - 1]?.month ?? null);
 
   function handleSaveSource(source: CapitalSource) {
     const exists = capital.sources.some((s) => s.id === source.id);
@@ -422,7 +413,15 @@ export function CapitalPoolView({
         <div className="border-t border-border-subtle">
           <button
             type="button"
-            onClick={() => setPoolExpanded((prev) => !prev)}
+            onClick={() => {
+              setPoolExpanded((prev) => {
+                if (prev) {
+                  setExpandedMonth(null);
+                  setExpandedWeek(null);
+                }
+                return !prev;
+              });
+            }}
             aria-expanded={poolExpanded}
             className="flex w-full items-center justify-between gap-2 px-3.5 py-3 text-left transition hover:bg-surface-muted/40"
           >
@@ -451,32 +450,75 @@ export function CapitalPoolView({
           </button>
 
           {poolExpanded && (
-            <div className="divide-y divide-border-subtle border-t border-border-subtle bg-canvas/45">
+            <div className="divide-y divide-border-subtle border-t border-border-subtle bg-surface">
               {analytics.forecastMonths.length === 0 ? (
                 <div className="px-4 py-6 text-center text-[11px] text-ink-muted">
                   No capital events or installments recorded yet.
                 </div>
               ) : (
                 analytics.forecastMonths.map((month) => {
-                  const isMOpen = activeExpandedMonth === month.month;
+                  const isMOpen = expandedMonth === month.month;
+                  const monthSubParts: ReactElement[] = [];
+                  if (month.capitalRaisedIn > 0) {
+                    monthSubParts.push(
+                      <span key="cap">
+                        Cap{' '}
+                        <span className="font-semibold text-ink-secondary">
+                          +{formatCurrency(month.capitalRaisedIn, currencySymbol)}
+                        </span>
+                      </span>,
+                    );
+                  }
+                  if (month.expectedCollection > 0) {
+                    monthSubParts.push(
+                      <span key="col">
+                        Col{' '}
+                        <span className="font-semibold text-jade">
+                          +{formatCurrency(month.expectedCollection, currencySymbol)}
+                        </span>
+                      </span>,
+                    );
+                  }
+                  if (month.capitalOutflow > 0) {
+                    monthSubParts.push(
+                      <span key="out">
+                        Out{' '}
+                        <span className="font-semibold text-rose-accent">
+                          −{formatCurrency(month.capitalOutflow, currencySymbol)}
+                        </span>
+                      </span>,
+                    );
+                  }
+                  if (month.capitalInterestOut > 0) {
+                    monthSubParts.push(
+                      <span key="int">
+                        Int{' '}
+                        <span className="font-semibold text-rose-accent">
+                          −{formatCurrency(month.capitalInterestOut, currencySymbol)}
+                        </span>
+                      </span>,
+                    );
+                  }
+
                   return (
                     <div key={month.month}>
-                      {/* Month Row */}
+                      {/* Month Row (aligned with Monthly P&L card rows) */}
                       <button
                         type="button"
                         onClick={() => {
-                          setExpandedMonth(isMOpen ? '' : month.month);
+                          setExpandedMonth(isMOpen ? null : month.month);
                           setExpandedWeek(null);
                         }}
+                        aria-expanded={isMOpen}
                         className="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left transition hover:bg-surface-muted/40"
                       >
                         <div className="flex min-w-0 items-center gap-2">
-                          {isMOpen ? (
-                            <ChevronDown className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
-                          ) : (
-                            <ChevronRight className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
-                          )}
-                          <div>
+                          <ChevronDown
+                            className={`h-3.5 w-3.5 shrink-0 text-ink-muted transition-transform duration-200 ${
+                              isMOpen ? 'rotate-180 text-ink' : '-rotate-90'
+                            }`}
+                          />
+                          <div className="min-w-0">
                             <div className="flex flex-wrap items-center gap-1.5 text-xs font-bold text-ink">
                               <span>{month.label}</span>
                               {month.periodKind === 'past' && (
@@ -500,36 +542,22 @@ export function CapitalPoolView({
                                 </span>
                               )}
                             </div>
-                            <div className="text-[10px] text-ink-muted tabular-nums">
-                              {month.capitalRaisedIn > 0 && (
-                                <span className="text-ink-secondary">
-                                  +{formatCurrency(month.capitalRaisedIn, currencySymbol)} cap ·{' '}
-                                </span>
-                              )}
-                              {month.expectedCollection > 0 && (
-                                <span>
-                                  +{formatCurrency(month.expectedCollection, currencySymbol)} col
-                                </span>
-                              )}
-                              {month.capitalOutflow > 0 && (
-                                <span className="text-rose-accent">
-                                  {month.expectedCollection > 0 ? ' · ' : ''}−
-                                  {formatCurrency(month.capitalOutflow, currencySymbol)} out
-                                </span>
-                              )}
-                              {month.capitalInterestOut > 0 && (
-                                <span className="text-rose-accent">
-                                  {' '}
-                                  · −{formatCurrency(month.capitalInterestOut, currencySymbol)} int
-                                </span>
-                              )}
-                            </div>
+                            {monthSubParts.length > 0 && (
+                              <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-[10px] text-ink-muted tabular-nums">
+                                {monthSubParts.map((el, i) => (
+                                  <span key={el.key} className="inline-flex items-center gap-1.5">
+                                    {i > 0 && <span aria-hidden="true">·</span>}
+                                    {el}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
                           </div>
                         </div>
 
-                        <div className="text-right tabular-nums">
+                        <div className="shrink-0 text-right tabular-nums">
                           <div
-                            className={`text-xs font-extrabold ${
+                            className={`text-sm font-extrabold ${
                               month.endingPool < 0 ? 'text-rose-accent' : 'text-ink'
                             }`}
                           >
@@ -546,170 +574,243 @@ export function CapitalPoolView({
                         </div>
                       </button>
 
-                      {/* Weeks inside Month */}
+                      {/* Expanded Month Body (Weeks inside a single rounded white card) */}
                       {isMOpen && (
-                        <div className="divide-y divide-border-subtle border-t border-border-subtle bg-surface/60">
-                          {month.weeks.map((wk) => {
-                            const isWOpen = expandedWeek === wk.key;
-                            return (
-                              <div key={wk.key}>
-                                <button
-                                  type="button"
-                                  onClick={() => setExpandedWeek(isWOpen ? null : wk.key)}
-                                  className="flex w-full items-center justify-between gap-2 px-4 py-2 text-left transition hover:bg-surface-muted/40"
-                                >
-                                  <div className="flex min-w-0 items-center gap-1.5">
-                                    {isWOpen ? (
-                                      <ChevronDown className="h-3 w-3 shrink-0 text-ink-muted" />
-                                    ) : (
-                                      <ChevronRight className="h-3 w-3 shrink-0 text-ink-muted" />
-                                    )}
-                                    <div className="min-w-0">
-                                      <div className="flex items-center gap-1.5 text-[11px] font-semibold text-ink">
-                                        <span className="truncate">{wk.label}</span>
-                                        {wk.hasMaturity && (
-                                          <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-accent" />
-                                        )}
-                                      </div>
-                                      <div className="text-[9px] text-ink-muted tabular-nums">
-                                        {wk.capitalRaisedIn > 0 && (
-                                          <span className="text-ink-secondary">
-                                            +{formatCurrency(wk.capitalRaisedIn, currencySymbol)} cap ·{' '}
-                                          </span>
-                                        )}
-                                        {wk.expectedCollection > 0 && (
-                                          <span>
-                                            +{formatCurrency(wk.expectedCollection, currencySymbol)}{' '}
-                                            col
-                                          </span>
-                                        )}
-                                        {wk.capitalOutflow > 0 && (
-                                          <span className="text-rose-accent">
-                                            {wk.expectedCollection > 0 ? ' · ' : ''}−
-                                            {formatCurrency(wk.capitalOutflow, currencySymbol)} out
-                                          </span>
-                                        )}
-                                        {wk.capitalInterestOut > 0 && (
-                                          <span className="text-rose-accent">
-                                            {' '}
-                                            · −{formatCurrency(wk.capitalInterestOut, currencySymbol)}{' '}
-                                            int
-                                          </span>
-                                        )}
-                                      </div>
-                                    </div>
-                                  </div>
+                        <div className="border-t border-border-subtle/70 bg-canvas/55 px-3 py-2.5">
+                          <div className="divide-y divide-border-subtle/60 overflow-hidden rounded-xl border border-border-subtle/70 bg-surface">
+                            {month.weeks.map((wk) => {
+                              const isWOpen = expandedWeek === wk.key;
+                              const wkSubParts: ReactElement[] = [];
+                              if (wk.capitalRaisedIn > 0) {
+                                wkSubParts.push(
+                                  <span key="cap">
+                                    Cap{' '}
+                                    <span className="font-semibold text-ink-secondary">
+                                      +{formatCurrency(wk.capitalRaisedIn, currencySymbol)}
+                                    </span>
+                                  </span>,
+                                );
+                              }
+                              if (wk.expectedCollection > 0) {
+                                wkSubParts.push(
+                                  <span key="col">
+                                    Col{' '}
+                                    <span className="font-semibold text-jade">
+                                      +{formatCurrency(wk.expectedCollection, currencySymbol)}
+                                    </span>
+                                  </span>,
+                                );
+                              }
+                              if (wk.capitalOutflow > 0) {
+                                wkSubParts.push(
+                                  <span key="out">
+                                    Out{' '}
+                                    <span className="font-semibold text-rose-accent">
+                                      −{formatCurrency(wk.capitalOutflow, currencySymbol)}
+                                    </span>
+                                  </span>,
+                                );
+                              }
+                              if (wk.capitalInterestOut > 0) {
+                                wkSubParts.push(
+                                  <span key="int">
+                                    Int{' '}
+                                    <span className="font-semibold text-rose-accent">
+                                      −{formatCurrency(wk.capitalInterestOut, currencySymbol)}
+                                    </span>
+                                  </span>,
+                                );
+                              }
 
-                                  <div className="shrink-0 text-right tabular-nums">
-                                    <div className="text-[11px] font-bold text-ink">
-                                      {formatCurrency(wk.endingPool, currencySymbol)}
-                                    </div>
-                                    <div
-                                      className={`text-[9px] font-semibold ${
-                                        wk.netChange >= 0 ? 'text-jade' : 'text-rose-accent'
-                                      }`}
-                                    >
-                                      {wk.netChange >= 0 ? '+' : ''}
-                                      {formatCurrency(wk.netChange, currencySymbol)}
-                                    </div>
-                                  </div>
-                                </button>
-
-                                {/* Days inside Week */}
-                                {isWOpen && (
-                                  <ul className="divide-y divide-border-subtle/70 border-t border-border-subtle/70 bg-surface">
-                                    {wk.days.map((day) => (
-                                      <li
-                                        key={day.date}
-                                        className="flex items-start justify-between gap-2 px-5 py-1.5 text-[10px] tabular-nums"
-                                      >
-                                        <div className="min-w-0 flex-1">
-                                          <div className="flex flex-wrap items-center gap-1.5">
-                                            <span className="font-semibold text-ink">
-                                              {formatDisplayDate(day.date, { omitYear: true })}
-                                            </span>
-                                            <span className="text-[9px] text-ink-muted">
-                                              {day.date === todayISO
-                                                ? 'Today'
-                                                : formatWeekday(day.date)}
-                                            </span>
-                                            {day.loanCount > 0 && (
-                                              <span className="rounded bg-jade-soft px-1 py-px text-[9px] font-semibold text-jade">
-                                                {day.loanCount}{' '}
-                                                {day.loanCount === 1 ? 'loan' : 'loans'}
+                              return (
+                                <div key={wk.key}>
+                                  <button
+                                    type="button"
+                                    onClick={() => setExpandedWeek(isWOpen ? null : wk.key)}
+                                    aria-expanded={isWOpen}
+                                    className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left transition hover:bg-surface-muted/40"
+                                  >
+                                    <div className="flex min-w-0 items-center gap-1.5">
+                                      <ChevronDown
+                                        className={`h-3 w-3 shrink-0 text-ink-muted transition-transform duration-200 ${
+                                          isWOpen ? 'rotate-180 text-ink' : '-rotate-90'
+                                        }`}
+                                      />
+                                      <div className="min-w-0">
+                                        <div className="flex items-center gap-1.5 text-[11px] font-bold text-ink">
+                                          <span className="truncate">{wk.label}</span>
+                                          {wk.hasMaturity && (
+                                            <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-accent" />
+                                          )}
+                                        </div>
+                                        {wkSubParts.length > 0 && (
+                                          <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-[10px] text-ink-muted tabular-nums">
+                                            {wkSubParts.map((el, i) => (
+                                              <span
+                                                key={el.key}
+                                                className="inline-flex items-center gap-1.5"
+                                              >
+                                                {i > 0 && <span aria-hidden="true">·</span>}
+                                                {el}
                                               </span>
-                                            )}
+                                            ))}
                                           </div>
-                                          {day.eventNotes.length > 0 && (
-                                            <div className="mt-0.5 text-[9px] text-ink-secondary">
-                                              {day.eventNotes.join(' · ')}
-                                            </div>
-                                          )}
-                                          {day.loanBreakdown.length > 0 && (
-                                            <div className="mt-0.5 truncate text-[9px] text-ink-muted">
-                                              {day.loanBreakdown
-                                                .slice(0, 4)
-                                                .map(
-                                                  (b) =>
-                                                    `${b.borrowerName.split(' ')[0]} ${formatCurrency(b.amount, currencySymbol)}`,
-                                                )
-                                                .join(' · ')}
-                                              {day.loanBreakdown.length > 4 &&
-                                                ` +${day.loanBreakdown.length - 4} more`}
-                                            </div>
-                                          )}
-                                          {day.interestBreakdown.map((it) => (
-                                            <div
-                                              key={`${it.sourceId}-${it.date}`}
-                                              className="mt-0.5 text-[9px] font-medium text-rose-accent"
-                                            >
-                                              Interest: {it.sourceName} (−
-                                              {formatCurrency(it.amount, currencySymbol)})
-                                            </div>
-                                          ))}
-                                          {day.maturingSources.map((ms) => (
-                                            <div
-                                              key={`mat-${ms.sourceId}`}
-                                              className="mt-0.5 text-[9px] font-semibold text-amber-accent"
-                                            >
-                                              Maturity: {ms.name} (
-                                              {formatCurrency(ms.remaining, currencySymbol)})
-                                            </div>
-                                          ))}
-                                        </div>
+                                        )}
+                                      </div>
+                                    </div>
 
-                                        <div className="shrink-0 text-right">
-                                          <div className="font-bold text-ink">
-                                            {formatCurrency(day.projectedPool, currencySymbol)}
-                                          </div>
-                                          {day.capitalRaisedIn > 0 && (
-                                            <div className="text-[9px] font-semibold text-jade">
-                                              +{formatCurrency(day.capitalRaisedIn, currencySymbol)} cap
-                                            </div>
-                                          )}
-                                          {day.expectedCollection > 0 && (
-                                            <div className="text-[9px] font-semibold text-jade">
+                                    <div className="shrink-0 text-right tabular-nums">
+                                      <div
+                                        className={`text-xs font-extrabold ${
+                                          wk.endingPool < 0 ? 'text-rose-accent' : 'text-ink'
+                                        }`}
+                                      >
+                                        {formatCurrency(wk.endingPool, currencySymbol)}
+                                      </div>
+                                      <div
+                                        className={`text-[9px] font-semibold ${
+                                          wk.netChange >= 0 ? 'text-jade' : 'text-rose-accent'
+                                        }`}
+                                      >
+                                        {wk.netChange >= 0 ? '+' : ''}
+                                        {formatCurrency(wk.netChange, currencySymbol)}
+                                      </div>
+                                    </div>
+                                  </button>
+
+                                  {/* Days inside Week (aligned with LoanCard Day-wise Ledger) */}
+                                  {isWOpen && (
+                                    <ul className="divide-y divide-border-subtle/60 border-t border-border-subtle/70 bg-canvas/45">
+                                      {wk.days.map((day) => {
+                                        const flowDeltas: ReactElement[] = [];
+                                        if (day.capitalRaisedIn > 0) {
+                                          flowDeltas.push(
+                                            <span key="cap" className="text-ink-secondary">
+                                              +{formatCurrency(day.capitalRaisedIn, currencySymbol)}{' '}
+                                              cap
+                                            </span>,
+                                          );
+                                        }
+                                        if (day.expectedCollection > 0) {
+                                          flowDeltas.push(
+                                            <span key="col" className="text-jade">
                                               +{formatCurrency(day.expectedCollection, currencySymbol)}
-                                            </div>
-                                          )}
-                                          {day.capitalOutflow > 0 && (
-                                            <div className="text-[9px] font-semibold text-rose-accent">
+                                            </span>,
+                                          );
+                                        }
+                                        if (day.capitalOutflow > 0) {
+                                          flowDeltas.push(
+                                            <span key="out" className="text-rose-accent">
                                               −{formatCurrency(day.capitalOutflow, currencySymbol)}
+                                            </span>,
+                                          );
+                                        }
+                                        if (day.capitalInterestOut > 0) {
+                                          flowDeltas.push(
+                                            <span key="int" className="text-rose-accent">
+                                              −{formatCurrency(day.capitalInterestOut, currencySymbol)}{' '}
+                                              int
+                                            </span>,
+                                          );
+                                        }
+
+                                        return (
+                                          <li
+                                            key={day.date}
+                                            className="flex items-start justify-between gap-2 px-3 py-2 text-[10px] tabular-nums"
+                                          >
+                                            <div className="min-w-0 flex-1">
+                                              <div className="flex flex-wrap items-center gap-1.5">
+                                                <span className="font-bold text-ink">
+                                                  {formatDisplayDate(day.date, { omitYear: true })}
+                                                </span>
+                                                <span className="text-ink-muted">
+                                                  {day.date === todayISO
+                                                    ? 'Today'
+                                                    : formatWeekday(day.date)}
+                                                </span>
+                                                {day.loanCount > 0 && (
+                                                  <span className="rounded-full bg-jade-soft px-1.5 py-px text-[9px] font-semibold text-jade">
+                                                    {day.loanCount}{' '}
+                                                    {day.loanCount === 1 ? 'loan' : 'loans'}
+                                                  </span>
+                                                )}
+                                              </div>
+                                              {day.eventNotes.length > 0 && (
+                                                <div className="mt-0.5 text-[10px] text-ink-secondary">
+                                                  {day.eventNotes.join(' · ')}
+                                                </div>
+                                              )}
+                                              {day.loanBreakdown.length > 0 && (
+                                                <div className="mt-0.5 truncate text-[10px] text-ink-muted">
+                                                  {day.loanBreakdown
+                                                    .slice(0, 4)
+                                                    .map(
+                                                      (b) =>
+                                                        `${b.borrowerName.split(' ')[0]} ${formatCurrency(b.amount, currencySymbol)}`,
+                                                    )
+                                                    .join(' · ')}
+                                                  {day.loanBreakdown.length > 4 &&
+                                                    ` +${day.loanBreakdown.length - 4} more`}
+                                                </div>
+                                              )}
+                                              {day.interestBreakdown.map((it) => (
+                                                <div
+                                                  key={`${it.sourceId}-${it.date}`}
+                                                  className="mt-0.5 text-[10px] font-medium text-rose-accent"
+                                                >
+                                                  Interest: {it.sourceName} (−
+                                                  {formatCurrency(it.amount, currencySymbol)})
+                                                </div>
+                                              ))}
+                                              {day.maturingSources.map((ms) => (
+                                                <div
+                                                  key={`mat-${ms.sourceId}`}
+                                                  className="mt-0.5 text-[10px] font-semibold text-amber-accent"
+                                                >
+                                                  Maturity: {ms.name} (
+                                                  {formatCurrency(ms.remaining, currencySymbol)})
+                                                </div>
+                                              ))}
                                             </div>
-                                          )}
-                                          {day.capitalInterestOut > 0 && (
-                                            <div className="text-[9px] font-semibold text-rose-accent">
-                                              −{formatCurrency(day.capitalInterestOut, currencySymbol)} int
+
+                                            <div className="shrink-0 text-right">
+                                              <div
+                                                className={`text-[11px] font-bold ${
+                                                  day.projectedPool < 0
+                                                    ? 'text-rose-accent'
+                                                    : 'text-ink'
+                                                }`}
+                                              >
+                                                {formatCurrency(day.projectedPool, currencySymbol)}
+                                              </div>
+                                              {flowDeltas.length > 0 && (
+                                                <div className="mt-0.5 flex flex-wrap justify-end gap-x-1 text-[9px] font-semibold">
+                                                  {flowDeltas.map((el, i) => (
+                                                    <span
+                                                      key={el.key}
+                                                      className="inline-flex items-center gap-1"
+                                                    >
+                                                      {i > 0 && (
+                                                        <span className="text-ink-muted" aria-hidden="true">
+                                                          ·
+                                                        </span>
+                                                      )}
+                                                      {el}
+                                                    </span>
+                                                  ))}
+                                                </div>
+                                              )}
                                             </div>
-                                          )}
-                                        </div>
-                                      </li>
-                                    ))}
-                                  </ul>
-                                )}
-                              </div>
-                            );
-                          })}
+                                          </li>
+                                        );
+                                      })}
+                                    </ul>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
                         </div>
                       )}
                     </div>

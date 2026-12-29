@@ -618,9 +618,8 @@ export function CapitalPoolView({
                                         )}
                                         {wk.expectedCollection > 0 && (
                                           <span>
-                                            +{formatCurrency(wk.expectedCollection, currencySymbol)} (P{' '}
-                                            {formatCurrency(wk.expectedPrincipal, currencySymbol)} · I{' '}
-                                            {formatCurrency(wk.expectedInterest, currencySymbol)})
+                                            +{formatCurrency(wk.expectedCollection, currencySymbol)}{' '}
+                                            col
                                           </span>
                                         )}
                                         {wk.capitalOutflow > 0 && (

@@ -443,14 +443,8 @@ export function LoanCard({
                         {formatCurrency(metrics.totalReceived, currencySymbol)}
                       </span>
                     </div>
-                    <div className="flex justify-between gap-1 text-[10px] text-ink-muted">
-                      <span>{formatInstallmentCount(metrics.installmentsPaid)} paid</span>
-                      <span>
-                        P {formatCurrency(metrics.principalReceived, currencySymbol)} · I{' '}
-                        <span className="text-jade font-semibold">
-                          {formatCurrency(metrics.interestReceived, currencySymbol)}
-                        </span>
-                      </span>
+                    <div className="text-[10px] text-ink-muted">
+                      {formatInstallmentCount(metrics.installmentsPaid)} paid
                     </div>
                   </div>
 
@@ -461,18 +455,12 @@ export function LoanCard({
                         {formatCurrency(metrics.totalRemaining, currencySymbol)}
                       </span>
                     </div>
-                    <div className="flex justify-between gap-1 text-[10px] text-ink-muted">
-                      <span>{formatInstallmentCount(metrics.installmentsLeft)} left</span>
-                      <span>
-                        P {formatCurrency(metrics.principalRemaining, currencySymbol)} · I{' '}
-                        {formatCurrency(metrics.interestRemaining, currencySymbol)}
-                      </span>
+                    <div className="text-[10px] text-ink-muted">
+                      {formatInstallmentCount(metrics.installmentsLeft)} left
                     </div>
                     {metrics.totalWaived > 0 && (
                       <div className="mt-0.5 text-[10px] font-semibold text-amber-accent">
-                        Waived {formatCurrency(metrics.totalWaived, currencySymbol)} (P{' '}
-                        {formatCurrency(metrics.principalWaived, currencySymbol)} · I{' '}
-                        {formatCurrency(metrics.interestWaived, currencySymbol)})
+                        Waived {formatCurrency(metrics.totalWaived, currencySymbol)}
                       </div>
                     )}
                   </div>
@@ -678,12 +666,6 @@ export function LoanCard({
                                   title="Converted to Loaned"
                                 >
                                   L
-                                </span>
-                              )}
-                              {!row.isCatchup && row.paidAmount > 0 && (
-                                <span className="text-[10px] text-ink-muted tabular-nums">
-                                  P {formatCurrency(row.principalComponent, currencySymbol)} · I{' '}
-                                  {formatCurrency(row.interestComponent, currencySymbol)}
                                 </span>
                               )}
                             </div>

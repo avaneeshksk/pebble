@@ -535,6 +535,8 @@ class MainActivity : AppCompatActivity() {
                         note = p.optString("note", ""),
                         rawMessage = p.optString("rawMessage", ""),
                         createdAt = p.optString("createdAt", Instant.now().toString()),
+                        convertedTag = p.optString("convertedTag", "").let { if (it == "C" || it == "L") it else "" },
+                        convertedInfo = p.optString("convertedInfo", ""),
                     ),
                 )
             }

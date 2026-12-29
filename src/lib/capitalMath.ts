@@ -126,9 +126,12 @@ export interface MonthlyPnLRow {
   interestItems: ScheduledInterestItem[];
 }
 
+export type PeriodKind = 'past' | 'current' | 'future';
+
 export interface ExpectedMonthlyPnLRow {
   month: string;
   label: string;
+  periodKind: PeriodKind;
   collectedInterest: number;
   scheduledInterest: number;
   grossProfit: number;
@@ -143,9 +146,17 @@ export interface ExpectedMonthlyPnLRow {
 
 export interface ForecastDayItem {
   date: string;
+  periodKind: PeriodKind;
+  /** Loan collections (actual paid if past/today, scheduled remaining if future) */
   expectedCollection: number;
   expectedPrincipal: number;
   expectedInterest: number;
+  /** Capital raised on this date (+) */
+  capitalRaisedIn: number;
+  /** Loans disbursed + capital repaid + manual expenses (-) */
+  capitalOutflow: number;
+  /** Short human-readable labels for non-collection cash events on this day */
+  eventNotes: string[];
   loanCount: number;
   loanBreakdown: Array<{ loanId: string; borrowerName: string; amount: number }>;
   capitalInterestOut: number;
@@ -163,6 +174,8 @@ export interface ForecastWeekGroup {
   expectedCollection: number;
   expectedPrincipal: number;
   expectedInterest: number;
+  capitalRaisedIn: number;
+  capitalOutflow: number;
   capitalInterestOut: number;
   netChange: number;
   endingPool: number;
@@ -173,9 +186,12 @@ export interface ForecastWeekGroup {
 export interface ForecastMonthGroup {
   month: string;
   label: string;
+  periodKind: PeriodKind;
   expectedCollection: number;
   expectedPrincipal: number;
   expectedInterest: number;
+  capitalRaisedIn: number;
+  capitalOutflow: number;
   capitalInterestOut: number;
   netChange: number;
   endingPool: number;
@@ -217,6 +233,10 @@ export interface CapitalPoolAnalytics {
   totalExpectedGrossProfit: number;
   totalExpectedExpenses: number;
   totalExpectedNetEarnings: number;
+  /** End date of the furthest active loan (or todayISO if none) */
+  lastActiveLoanEndDate: string;
+  /** End of lastActiveLoanEndDate's calendar month (YYYY-MM) */
+  endMonth: string;
   availableCash: number;
   capitalUtilizationPct: number;
   avgLendingMonthlyRate: number;
@@ -225,14 +245,12 @@ export interface CapitalPoolAnalytics {
   planCapacities: PlanCapacitySuggestion[];
   upcomingMaturities: UpcomingReminder[];
   upcomingInterest: UpcomingReminder[];
-  /** Sorted newest-first */
+  /** Sorted newest-first (actual historical) */
   monthlyPnL: MonthlyPnLRow[];
-  /** Current month + next 2 months, combining actual & expected */
+  /** Chronological: earliest historical month through last active loan's month */
   expectedMonthlyPnL: ExpectedMonthlyPnLRow[];
-  /** Sorted chronologically (all active forecast months) */
+  /** Chronological: earliest historical month through last active loan's month */
   forecastMonths: ForecastMonthGroup[];
-  /** Sorted chronologically (current month + next 2 months) */
-  forecastMonths3M: ForecastMonthGroup[];
 }
 
 export function sanitizeCapitalPoolData(data: Partial<CapitalPoolData> | null | undefined): CapitalPoolData {
@@ -355,32 +373,25 @@ export function computeCapitalPoolAnalytics(
   }
   const avgLendingMonthlyRate = activeLentTotal > 0 ? activeLendingRateNum / activeLentTotal : 0;
 
-  // Current month + next 2 months window (e.g. Dec 2026, Jan 2027, Feb 2027)
-  const firstOfCurrentMonth = `${todayISO.slice(0, 7)}-01`;
-  const windowMonths = [
-    firstOfCurrentMonth.slice(0, 7),
-    addMonthsClamped(firstOfCurrentMonth, 1).slice(0, 7),
-    addMonthsClamped(firstOfCurrentMonth, 2).slice(0, 7),
-  ];
-  const windowEndMonth = windowMonths[2];
-  const windowEndDate = `${windowEndMonth}-${String(
+  // Determine timeline end: end of the calendar month in which the last active loan ends
+  // (or today's month if there are no active loans).
+  let lastActiveLoanEndDate = todayISO;
+  for (const { metrics } of activeLoans) {
+    if (metrics.effectiveEndDate > lastActiveLoanEndDate) {
+      lastActiveLoanEndDate = metrics.effectiveEndDate;
+    }
+  }
+  const hardMax = addMonthsClamped(todayISO, 24);
+  if (lastActiveLoanEndDate > hardMax) lastActiveLoanEndDate = hardMax;
+
+  const endMonth = lastActiveLoanEndDate.slice(0, 7);
+  const maxForecastDate = `${endMonth}-${String(
     new Date(
-      Number(windowEndMonth.slice(0, 4)),
-      Number(windowEndMonth.slice(5, 7)),
+      Number(endMonth.slice(0, 4)),
+      Number(endMonth.slice(5, 7)),
       0,
     ).getDate(),
   ).padStart(2, '0')}`;
-
-  // Determine forecast horizon: furthest active loan effective end date, minimum end of current+2 months
-  let maxForecastDate = windowEndDate;
-  for (const { metrics } of activeLoans) {
-    if (metrics.effectiveEndDate > maxForecastDate) {
-      maxForecastDate = metrics.effectiveEndDate;
-    }
-  }
-  // Safety cap: max 24 months ahead
-  const hardMax = addMonthsClamped(todayISO, 24);
-  if (maxForecastDate > hardMax) maxForecastDate = hardMax;
 
   // Interest schedule from earliest raised date through maxForecastDate
   const interestSchedule = generateCapitalInterestSchedule(capital.sources, maxForecastDate);
@@ -546,7 +557,9 @@ export function computeCapitalPoolAnalytics(
       };
     });
 
-  // Build day-by-day future Capital Pool predictions (active loans only)
+  // Build continuous day-by-day Capital Pool timeline:
+  // Historical actuals (<= todayISO) + projected future installments/interest (> todayISO)
+  // through the end of the last active loan's calendar month.
   const dayCollections = new Map<
     string,
     {
@@ -556,6 +569,9 @@ export function computeCapitalPoolAnalytics(
       breakdown: Array<{ loanId: string; borrowerName: string; amount: number }>;
     }
   >();
+  const dayRaised = new Map<string, { total: number; notes: string[] }>();
+  const dayOutflow = new Map<string, { total: number; notes: string[] }>();
+  const scheduledInterestByMonth = new Map<string, number>();
 
   const ensureDay = (d: string) => {
     let entry = dayCollections.get(d);
@@ -565,12 +581,73 @@ export function computeCapitalPoolAnalytics(
     }
     return entry;
   };
+  const addRaised = (d: string, amount: number, note: string) => {
+    if (amount <= 0) return;
+    let entry = dayRaised.get(d);
+    if (!entry) {
+      entry = { total: 0, notes: [] };
+      dayRaised.set(d, entry);
+    }
+    entry.total = round2(entry.total + amount);
+    entry.notes.push(note);
+  };
+  const addOutflow = (d: string, amount: number, note: string) => {
+    if (amount <= 0) return;
+    let entry = dayOutflow.get(d);
+    if (!entry) {
+      entry = { total: 0, notes: [] };
+      dayOutflow.set(d, entry);
+    }
+    entry.total = round2(entry.total + amount);
+    entry.notes.push(note);
+  };
 
+  // Historical capital raised & repayments (<= todayISO)
+  for (const s of capital.sources) {
+    if (s.amount > 0 && s.dateRaised <= todayISO) {
+      addRaised(s.dateRaised, s.amount, `Raised: ${s.name}`);
+    }
+    for (const rep of s.repayments) {
+      if (rep.amount > 0 && rep.date <= todayISO) {
+        addOutflow(rep.date, rep.amount, `Repaid: ${s.name}`);
+      }
+    }
+  }
+
+  // Historical manual expenses (and future-dated ones through maxForecastDate)
+  for (const exp of capital.expenses) {
+    if (exp.amount > 0 && exp.date <= maxForecastDate) {
+      addOutflow(
+        exp.date,
+        exp.amount,
+        exp.note ? `Exp (${exp.category}): ${exp.note}` : `Exp (${exp.category})`,
+      );
+    }
+  }
+
+  // Historical loan disbursements & actual paid collections (all non-archived loans)
+  for (const { loan, metrics } of liveLoans) {
+    const disburseDate = loan.disbursedDate || loan.startDate;
+    if (disburseDate && disburseDate <= todayISO) {
+      addOutflow(disburseDate, loan.principal, `Lent: ${loan.borrowerName}`);
+    }
+    for (const p of loan.payments) {
+      if (p.date > todayISO || p.status !== 'paid' || p.amount <= 0) continue;
+      const split = splitPrincipalInterest(p.amount, metrics.principalRatio);
+      const slot = ensureDay(p.date);
+      slot.total = round2(slot.total + p.amount);
+      slot.principal = round2(slot.principal + split.principal);
+      slot.interest = round2(slot.interest + split.interest);
+      slot.breakdown.push({ loanId: loan.id, borrowerName: loan.borrowerName, amount: p.amount });
+    }
+  }
+
+  // Future scheduled remaining collections (active loans only)
   for (const { loan, metrics } of activeLoans) {
     let rem = metrics.totalRemaining;
     if (rem <= 0.01) continue;
 
-    // Include remaining unpaid portion due today if today >= startDate
+    // Remaining unpaid portion due today if today >= startDate
     if (todayISO >= loan.startDate) {
       const todayUnpaid = Math.max(0, loan.dailyInstallment - metrics.todayPaidAmount);
       if (todayUnpaid > 0.01) {
@@ -581,6 +658,11 @@ export function computeCapitalPoolAnalytics(
         slot.principal = round2(slot.principal + split.principal);
         slot.interest = round2(slot.interest + split.interest);
         slot.breakdown.push({ loanId: loan.id, borrowerName: loan.borrowerName, amount: take });
+        const tm = todayISO.slice(0, 7);
+        scheduledInterestByMonth.set(
+          tm,
+          round2((scheduledInterestByMonth.get(tm) ?? 0) + split.interest),
+        );
         rem = round2(rem - take);
       }
     }
@@ -595,6 +677,11 @@ export function computeCapitalPoolAnalytics(
       slot.principal = round2(slot.principal + split.principal);
       slot.interest = round2(slot.interest + split.interest);
       slot.breakdown.push({ loanId: loan.id, borrowerName: loan.borrowerName, amount: take });
+      const cm = cursor.slice(0, 7);
+      scheduledInterestByMonth.set(
+        cm,
+        round2((scheduledInterestByMonth.get(cm) ?? 0) + split.interest),
+      );
       rem = round2(rem - take);
       cursor = addDays(cursor, 1);
       safety += 1;
@@ -613,63 +700,64 @@ export function computeCapitalPoolAnalytics(
     else maturitiesByDate.set(s.dueDate, [entry]);
   }
 
-  // Walk chronologically from todayISO to maxForecastDate
+  // Collect all event dates to determine timeline bounds
+  const eventDates = new Set<string>([
+    ...dayCollections.keys(),
+    ...dayRaised.keys(),
+    ...dayOutflow.keys(),
+    ...Array.from(interestByDate.keys()).filter((d) => d <= maxForecastDate),
+    ...Array.from(maturitiesByDate.keys()).filter((d) => d <= maxForecastDate),
+  ]);
+  const sortedEventDates = Array.from(eventDates).sort();
+
+  const getPeriodKind = (m: string): PeriodKind =>
+    m < currentMonthKey ? 'past' : m === currentMonthKey ? 'current' : 'future';
+
+  // Walk chronologically across all active event dates starting from runningPool = 0
   const forecastDays: ForecastDayItem[] = [];
-  let runningPool = availableCash;
-  let dayCursor = todayISO;
-  let lastActiveForecastDay = todayISO;
+  let runningPool = 0;
 
-  // Find last day with any scheduled collection, interest, or maturity
-  for (const d of dayCollections.keys()) {
-    if (d > lastActiveForecastDay) lastActiveForecastDay = d;
-  }
-  for (const it of interestSchedule) {
-    if (it.date > todayISO && it.date <= maxForecastDate && it.date > lastActiveForecastDay) {
-      lastActiveForecastDay = it.date;
-    }
-  }
-  for (const d of maturitiesByDate.keys()) {
-    if (d <= maxForecastDate && d > lastActiveForecastDay) {
-      lastActiveForecastDay = d;
-    }
-  }
-
-  let dayGuard = 0;
-  while (dayCursor <= lastActiveForecastDay && dayGuard < 800) {
-    const col = dayCollections.get(dayCursor);
-    // Do not double-count interest due on todayISO since availableCash already deducts <= todayISO
-    const intItems =
-      dayCursor > todayISO ? (interestByDate.get(dayCursor) ?? []) : [];
+  for (const d of sortedEventDates) {
+    const col = dayCollections.get(d);
+    const raised = dayRaised.get(d);
+    const outflow = dayOutflow.get(d);
+    const intItems = interestByDate.get(d) ?? [];
     const capitalInterestOut = round2(intItems.reduce((s, it) => s + it.amount, 0));
-    const maturingSources = maturitiesByDate.get(dayCursor) ?? [];
+    const maturingSources = maturitiesByDate.get(d) ?? [];
 
-    const hasEvent =
-      Boolean(col && col.total > 0) || capitalInterestOut > 0 || maturingSources.length > 0;
+    const expectedCollection = col ? col.total : 0;
+    const capitalRaisedIn = raised ? raised.total : 0;
+    const capitalOutflow = outflow ? outflow.total : 0;
+    const eventNotes = [
+      ...(raised?.notes ?? []),
+      ...(outflow?.notes ?? []),
+    ];
 
-    if (hasEvent) {
-      const expectedCollection = col ? col.total : 0;
-      const netChange = round2(expectedCollection - capitalInterestOut);
-      runningPool = round2(runningPool + netChange);
-      forecastDays.push({
-        date: dayCursor,
-        expectedCollection,
-        expectedPrincipal: col ? col.principal : 0,
-        expectedInterest: col ? col.interest : 0,
-        loanCount: col ? col.breakdown.length : 0,
-        loanBreakdown: col ? col.breakdown : [],
-        capitalInterestOut,
-        interestBreakdown: intItems,
-        maturingSources,
-        netChange,
-        projectedPool: runningPool,
-      });
-    }
+    const netChange = round2(
+      capitalRaisedIn + expectedCollection - capitalInterestOut - capitalOutflow,
+    );
+    runningPool = round2(runningPool + netChange);
 
-    dayCursor = addDays(dayCursor, 1);
-    dayGuard += 1;
+    forecastDays.push({
+      date: d,
+      periodKind: d < todayISO ? 'past' : d === todayISO ? 'current' : 'future',
+      expectedCollection,
+      expectedPrincipal: col ? col.principal : 0,
+      expectedInterest: col ? col.interest : 0,
+      capitalRaisedIn,
+      capitalOutflow,
+      eventNotes,
+      loanCount: col ? col.breakdown.length : 0,
+      loanBreakdown: col ? col.breakdown : [],
+      capitalInterestOut,
+      interestBreakdown: intItems,
+      maturingSources,
+      netChange,
+      projectedPool: runningPool,
+    });
   }
 
-  // Group days into Month -> Week (Mon-Sun clipped to month) -> Day
+  // Group days into Month -> Week -> Day
   const monthGroupsMap = new Map<string, ForecastDayItem[]>();
   for (const day of forecastDays) {
     const m = day.date.slice(0, 7);
@@ -681,19 +769,9 @@ export function computeCapitalPoolAnalytics(
   const forecastMonths: ForecastMonthGroup[] = Array.from(monthGroupsMap.entries())
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([month, days]) => {
-      // Bucket by week-of-month (1..7, 8..14, 15..21, 22..28, 29..31) or ISO week clipped to month
-      // Using calendar Mon-Sun weeks clipped to month feels super natural
       const weeksMap = new Map<string, ForecastDayItem[]>();
       for (const day of days) {
-        const dObj = new Date(
-          Number(day.date.slice(0, 4)),
-          Number(day.date.slice(5, 7)) - 1,
-          Number(day.date.slice(8, 10)),
-          12,
-          0,
-          0,
-        );
-        const dayOfMonth = dObj.getDate();
+        const dayOfMonth = Number(day.date.slice(8, 10));
         const weekNum = Math.ceil(dayOfMonth / 7);
         const wkKey = `${month}-W${weekNum}`;
         const list = weeksMap.get(wkKey);
@@ -715,6 +793,8 @@ export function computeCapitalPoolAnalytics(
           expectedCollection: round2(wkDays.reduce((s, d) => s + d.expectedCollection, 0)),
           expectedPrincipal: round2(wkDays.reduce((s, d) => s + d.expectedPrincipal, 0)),
           expectedInterest: round2(wkDays.reduce((s, d) => s + d.expectedInterest, 0)),
+          capitalRaisedIn: round2(wkDays.reduce((s, d) => s + d.capitalRaisedIn, 0)),
+          capitalOutflow: round2(wkDays.reduce((s, d) => s + d.capitalOutflow, 0)),
           capitalInterestOut: round2(wkDays.reduce((s, d) => s + d.capitalInterestOut, 0)),
           netChange: round2(wkDays.reduce((s, d) => s + d.netChange, 0)),
           endingPool: wkDays[wkDays.length - 1].projectedPool,
@@ -726,9 +806,12 @@ export function computeCapitalPoolAnalytics(
       return {
         month,
         label: getMonthLabel(month),
+        periodKind: getPeriodKind(month),
         expectedCollection: round2(days.reduce((s, d) => s + d.expectedCollection, 0)),
         expectedPrincipal: round2(days.reduce((s, d) => s + d.expectedPrincipal, 0)),
         expectedInterest: round2(days.reduce((s, d) => s + d.expectedInterest, 0)),
+        capitalRaisedIn: round2(days.reduce((s, d) => s + d.capitalRaisedIn, 0)),
+        capitalOutflow: round2(days.reduce((s, d) => s + d.capitalOutflow, 0)),
         capitalInterestOut: round2(days.reduce((s, d) => s + d.capitalInterestOut, 0)),
         netChange: round2(days.reduce((s, d) => s + d.netChange, 0)),
         endingPool: days[days.length - 1].projectedPool,
@@ -737,31 +820,41 @@ export function computeCapitalPoolAnalytics(
       };
     });
 
-  // Restrict 3-month forecast view to current month + next 2 months
-  const windowMonthSet = new Set(windowMonths);
-  const forecastMonths3M = forecastMonths.filter((m) => windowMonthSet.has(m.month));
-
-  // Build scheduled interest by month from dayCollections (active loans remaining installments)
-  const scheduledInterestByMonth = new Map<string, number>();
-  for (const [dateKey, slot] of dayCollections.entries()) {
-    const m = dateKey.slice(0, 7);
-    scheduledInterestByMonth.set(
-      m,
-      round2((scheduledInterestByMonth.get(m) ?? 0) + slot.interest),
-    );
-  }
-
-  // Group ALL manual expenses by month (including future-dated ones)
+  // Group ALL manual expenses by month (including future-dated ones through maxForecastDate)
   const allManualExpByMonth = new Map<string, CapitalPoolData['expenses']>();
   for (const exp of capital.expenses) {
+    if (exp.date > maxForecastDate) continue;
     const m = exp.date.slice(0, 7);
     const list = allManualExpByMonth.get(m);
     if (list) list.push(exp);
     else allManualExpByMonth.set(m, [exp]);
   }
 
-  // 3-month Expected P&L (current + next 2 months) combining actual collected + scheduled future
-  const expectedMonthlyPnL: ExpectedMonthlyPnLRow[] = windowMonths.map((month) => {
+  // Build continuous month list from earliest historical month through endMonth
+  const pnlMonthSet = new Set<string>([
+    currentMonthKey,
+    endMonth,
+    ...grossByMonth.keys(),
+    ...scheduledInterestByMonth.keys(),
+    ...waivedByMonth.keys(),
+    ...interestByMonth.keys(),
+    ...allManualExpByMonth.keys(),
+    ...monthGroupsMap.keys(),
+  ]);
+  const sortedPnLMonths = Array.from(pnlMonthSet).sort();
+  const earliestMonth = sortedPnLMonths[0] ?? currentMonthKey;
+
+  const timelineMonths: string[] = [];
+  let mCursor = `${earliestMonth}-01`;
+  let mGuard = 0;
+  while (mCursor.slice(0, 7) <= endMonth && mGuard < 120) {
+    timelineMonths.push(mCursor.slice(0, 7));
+    mCursor = addMonthsClamped(mCursor, 1);
+    mGuard += 1;
+  }
+
+  // Chronological P&L across ALL historical + current + future months up to last active loan end
+  const expectedMonthlyPnL: ExpectedMonthlyPnLRow[] = timelineMonths.map((month) => {
     const collectedInterest = round2(grossByMonth.get(month) ?? 0);
     const scheduledInterest = round2(scheduledInterestByMonth.get(month) ?? 0);
     const grossProfit = round2(collectedInterest + scheduledInterest);
@@ -780,6 +873,7 @@ export function computeCapitalPoolAnalytics(
     return {
       month,
       label: getMonthLabel(month),
+      periodKind: getPeriodKind(month),
       collectedInterest,
       scheduledInterest,
       grossProfit,
@@ -793,7 +887,7 @@ export function computeCapitalPoolAnalytics(
     };
   });
 
-  // Total expected P&L based on ALL defined (non-archived) loans
+  // Total expected P&L based on ALL defined (non-archived) loans through end of last active loan
   const totalExpectedGrossProfit = round2(
     liveLoans.reduce((sum, { metrics }) => sum + metrics.interest, 0),
   );
@@ -801,7 +895,9 @@ export function computeCapitalPoolAnalytics(
     interestSchedule.reduce((sum, it) => sum + it.amount, 0),
   );
   const allManualExpensesTotal = round2(
-    capital.expenses.reduce((sum, e) => sum + e.amount, 0),
+    capital.expenses
+      .filter((e) => e.date <= maxForecastDate)
+      .reduce((sum, e) => sum + e.amount, 0),
   );
   const totalExpectedExpenses = round2(allScheduledInterestTotal + allManualExpensesTotal);
   const totalExpectedNetEarnings = round2(
@@ -827,6 +923,8 @@ export function computeCapitalPoolAnalytics(
     totalExpectedGrossProfit,
     totalExpectedExpenses,
     totalExpectedNetEarnings,
+    lastActiveLoanEndDate,
+    endMonth,
     availableCash,
     capitalUtilizationPct,
     avgLendingMonthlyRate,
@@ -838,6 +936,5 @@ export function computeCapitalPoolAnalytics(
     monthlyPnL,
     expectedMonthlyPnL,
     forecastMonths,
-    forecastMonths3M,
   };
 }

@@ -76,9 +76,13 @@ export function CapitalPoolView({
     [items, capital, todayISO],
   );
 
-  // Default first forecast month open when Capital Pool expands
+  // Default current month open when Capital Pool expands (fallback to latest month)
+  const currentMonthStr = todayISO.slice(0, 7);
   const activeExpandedMonth =
-    expandedMonth ?? analytics.forecastMonths3M[0]?.month ?? null;
+    expandedMonth ??
+    (analytics.forecastMonths.some((m) => m.month === currentMonthStr)
+      ? currentMonthStr
+      : analytics.forecastMonths[analytics.forecastMonths.length - 1]?.month ?? null);
 
   function handleSaveSource(source: CapitalSource) {
     const exists = capital.sources.some((s) => s.id === source.id);
@@ -465,7 +469,7 @@ export function CapitalPoolView({
                   {formatCurrency(analytics.availableCash, currencySymbol)}
                 </div>
                 <div className="text-[9px] font-medium text-ink-muted">
-                  3-mo forecast
+                  Till {formatDisplayDate(analytics.lastActiveLoanEndDate, { omitYear: true })}
                 </div>
               </div>
               <ChevronDown
@@ -478,12 +482,12 @@ export function CapitalPoolView({
 
           {poolExpanded && (
             <div className="divide-y divide-border-subtle border-t border-border-subtle bg-canvas/45">
-              {analytics.forecastMonths3M.length === 0 ? (
+              {analytics.forecastMonths.length === 0 ? (
                 <div className="px-4 py-6 text-center text-[11px] text-ink-muted">
-                  No active installments or scheduled interest in the next 3 months.
+                  No capital events or installments recorded yet.
                 </div>
               ) : (
-                analytics.forecastMonths3M.map((month) => {
+                analytics.forecastMonths.map((month) => {
                   const isMOpen = activeExpandedMonth === month.month;
                   return (
                     <div key={month.month}>
@@ -503,8 +507,23 @@ export function CapitalPoolView({
                             <ChevronRight className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
                           )}
                           <div>
-                            <div className="flex items-center gap-1.5 text-xs font-bold text-ink">
+                            <div className="flex flex-wrap items-center gap-1.5 text-xs font-bold text-ink">
                               <span>{month.label}</span>
+                              {month.periodKind === 'past' && (
+                                <span className="rounded-full bg-surface-muted px-1.5 py-px text-[9px] font-semibold text-ink-muted">
+                                  Actual
+                                </span>
+                              )}
+                              {month.periodKind === 'current' && (
+                                <span className="rounded-full bg-jade-soft px-1.5 py-px text-[9px] font-bold text-jade">
+                                  Current
+                                </span>
+                              )}
+                              {month.periodKind === 'future' && (
+                                <span className="rounded-full bg-indigo-soft px-1.5 py-px text-[9px] font-semibold text-indigo-accent">
+                                  Est.
+                                </span>
+                              )}
                               {month.hasMaturity && (
                                 <span className="rounded-full bg-amber-soft px-1.5 py-px text-[9px] font-bold text-amber-accent">
                                   Maturity
@@ -512,7 +531,22 @@ export function CapitalPoolView({
                               )}
                             </div>
                             <div className="text-[10px] text-ink-muted tabular-nums">
-                              +{formatCurrency(month.expectedCollection, currencySymbol)} in
+                              {month.capitalRaisedIn > 0 && (
+                                <span className="text-ink-secondary">
+                                  +{formatCurrency(month.capitalRaisedIn, currencySymbol)} cap ·{' '}
+                                </span>
+                              )}
+                              {month.expectedCollection > 0 && (
+                                <span>
+                                  +{formatCurrency(month.expectedCollection, currencySymbol)} col
+                                </span>
+                              )}
+                              {month.capitalOutflow > 0 && (
+                                <span className="text-rose-accent">
+                                  {month.expectedCollection > 0 ? ' · ' : ''}−
+                                  {formatCurrency(month.capitalOutflow, currencySymbol)} out
+                                </span>
+                              )}
                               {month.capitalInterestOut > 0 && (
                                 <span className="text-rose-accent">
                                   {' '}
@@ -568,9 +602,24 @@ export function CapitalPoolView({
                                         )}
                                       </div>
                                       <div className="text-[9px] text-ink-muted tabular-nums">
-                                        +{formatCurrency(wk.expectedCollection, currencySymbol)} (P{' '}
-                                        {formatCurrency(wk.expectedPrincipal, currencySymbol)} · I{' '}
-                                        {formatCurrency(wk.expectedInterest, currencySymbol)})
+                                        {wk.capitalRaisedIn > 0 && (
+                                          <span className="text-ink-secondary">
+                                            +{formatCurrency(wk.capitalRaisedIn, currencySymbol)} cap ·{' '}
+                                          </span>
+                                        )}
+                                        {wk.expectedCollection > 0 && (
+                                          <span>
+                                            +{formatCurrency(wk.expectedCollection, currencySymbol)} (P{' '}
+                                            {formatCurrency(wk.expectedPrincipal, currencySymbol)} · I{' '}
+                                            {formatCurrency(wk.expectedInterest, currencySymbol)})
+                                          </span>
+                                        )}
+                                        {wk.capitalOutflow > 0 && (
+                                          <span className="text-rose-accent">
+                                            {wk.expectedCollection > 0 ? ' · ' : ''}−
+                                            {formatCurrency(wk.capitalOutflow, currencySymbol)} out
+                                          </span>
+                                        )}
                                         {wk.capitalInterestOut > 0 && (
                                           <span className="text-rose-accent">
                                             {' '}
@@ -612,7 +661,7 @@ export function CapitalPoolView({
                                             </span>
                                             <span className="text-[9px] text-ink-muted">
                                               {day.date === todayISO
-                                                ? 'Today (remaining)'
+                                                ? 'Today'
                                                 : formatWeekday(day.date)}
                                             </span>
                                             {day.loanCount > 0 && (
@@ -622,6 +671,11 @@ export function CapitalPoolView({
                                               </span>
                                             )}
                                           </div>
+                                          {day.eventNotes.length > 0 && (
+                                            <div className="mt-0.5 text-[9px] text-ink-secondary">
+                                              {day.eventNotes.join(' · ')}
+                                            </div>
+                                          )}
                                           {day.loanBreakdown.length > 0 && (
                                             <div className="mt-0.5 truncate text-[9px] text-ink-muted">
                                               {day.loanBreakdown
@@ -640,7 +694,7 @@ export function CapitalPoolView({
                                               key={`${it.sourceId}-${it.date}`}
                                               className="mt-0.5 text-[9px] font-medium text-rose-accent"
                                             >
-                                              Interest due: {it.sourceName} (−
+                                              Interest: {it.sourceName} (−
                                               {formatCurrency(it.amount, currencySymbol)})
                                             </div>
                                           ))}
@@ -659,14 +713,24 @@ export function CapitalPoolView({
                                           <div className="font-bold text-ink">
                                             {formatCurrency(day.projectedPool, currencySymbol)}
                                           </div>
+                                          {day.capitalRaisedIn > 0 && (
+                                            <div className="text-[9px] font-semibold text-jade">
+                                              +{formatCurrency(day.capitalRaisedIn, currencySymbol)} cap
+                                            </div>
+                                          )}
                                           {day.expectedCollection > 0 && (
                                             <div className="text-[9px] font-semibold text-jade">
                                               +{formatCurrency(day.expectedCollection, currencySymbol)}
                                             </div>
                                           )}
+                                          {day.capitalOutflow > 0 && (
+                                            <div className="text-[9px] font-semibold text-rose-accent">
+                                              −{formatCurrency(day.capitalOutflow, currencySymbol)}
+                                            </div>
+                                          )}
                                           {day.capitalInterestOut > 0 && (
                                             <div className="text-[9px] font-semibold text-rose-accent">
-                                              −{formatCurrency(day.capitalInterestOut, currencySymbol)}
+                                              −{formatCurrency(day.capitalInterestOut, currencySymbol)} int
                                             </div>
                                           )}
                                         </div>
@@ -771,7 +835,7 @@ export function CapitalPoolView({
           </div>
         </div>
 
-        {/* 3 Monthly Rows (Current + Next 2 Months) */}
+        {/* Monthly P&L Rows (Historical + Current + Future through last active loan end) */}
         <div className="divide-y divide-border-subtle">
           {analytics.expectedMonthlyPnL.map((row) => {
             const isOpen = expandedPnLMonth === row.month;
@@ -792,9 +856,19 @@ export function CapitalPoolView({
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5 text-xs font-bold text-ink">
                         <span>{row.label}</span>
+                        {row.periodKind === 'past' && (
+                          <span className="rounded-full bg-surface-muted px-1.5 py-px text-[9px] font-semibold text-ink-muted">
+                            Actual
+                          </span>
+                        )}
                         {row.month === currentMonthKey && (
                           <span className="rounded-full bg-jade-soft px-1.5 py-px text-[9px] font-bold text-jade">
                             Current
+                          </span>
+                        )}
+                        {row.periodKind === 'future' && (
+                          <span className="rounded-full bg-indigo-soft px-1.5 py-px text-[9px] font-semibold text-indigo-accent">
+                            Est.
                           </span>
                         )}
                       </div>

@@ -64,8 +64,10 @@ const LOAN_PLANS: LoanPlan[] = [
 ];
 
 function formatPlanLabel(plan: LoanPlan, currencySymbol: string): string {
-  const rate = ((plan.totalRepayable - plan.principal) / plan.principal) * 100;
-  const rateText = Number.isInteger(rate) ? `${rate}%` : `${rate.toFixed(1)}%`;
+  const flatRate = ((plan.totalRepayable - plan.principal) / plan.principal) * 100;
+  const monthlyRate = flatRate / Math.max(plan.tenureDays / 30, 1 / 30);
+  const rounded = Math.round(monthlyRate * 10) / 10;
+  const rateText = Number.isInteger(rounded) ? `${rounded}%/mo` : `${rounded.toFixed(1)}%/mo`;
   return `${formatCurrency(plan.principal, currencySymbol)} → ${formatCurrency(plan.totalRepayable, currencySymbol)} · ${plan.tenureDays}d · ${rateText}`;
 }
 
@@ -568,10 +570,10 @@ export function LoanFormModal({
               <div>
                 <div className="text-[10px] font-semibold uppercase text-ink-muted">Interest Rate</div>
                 <div className="mt-0.5 text-sm font-bold text-ink">
-                  {formatPercent(preview.flatRate)} flat
+                  {formatPercent(preview.monthlyRate)}/mo
                 </div>
                 <div className="text-[10px] text-ink-muted">
-                  {formatPercent(preview.monthlyRate)}/mo
+                  {formatPercent(preview.flatRate)} total
                 </div>
               </div>
               <div

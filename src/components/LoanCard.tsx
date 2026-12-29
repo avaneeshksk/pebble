@@ -361,10 +361,10 @@ export function LoanCard({
                   <div className="flex items-baseline justify-between gap-1">
                     <span className="text-ink-secondary">Rate</span>
                     <span className="font-semibold text-ink text-right">
-                      {formatPercent(metrics.flatInterestRate)}
+                      {formatPercent(metrics.monthlyInterestRate)}/mo
                       <span className="font-normal text-ink-muted">
                         {' '}
-                        ({formatPercent(metrics.monthlyInterestRate)}/m)
+                        ({formatPercent(metrics.flatInterestRate)} total)
                       </span>
                     </span>
                   </div>

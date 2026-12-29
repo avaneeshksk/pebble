@@ -17,6 +17,10 @@ export interface PaymentEntry {
   note: string;
   rawMessage: string;
   createdAt: string;
+  /** Cash conversion marker: 'C' = converted to UPI deposit, 'L' = converted to Loaned */
+  convertedTag?: 'C' | 'L';
+  /** Reference info for converted cash (e.g. selected deposit SMS summary or linked loan) */
+  convertedInfo?: string;
 }
 
 /**

@@ -1,13 +1,13 @@
 import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowRightLeft,
   CalendarClock,
   ChevronDown,
   ChevronRight,
   Edit3,
   Plus,
   Trash2,
-  Wallet,
   X,
 } from 'lucide-react';
 import {
@@ -22,7 +22,7 @@ import {
   getSourceRepaidAmount,
 } from '../lib/capitalMath';
 import { formatDisplayDate, formatWeekday } from '../lib/date';
-import { formatCurrency, formatPercent, generateId } from '../lib/loanMath';
+import { formatCurrency, formatPercent, generateId, round2 } from '../lib/loanMath';
 
 interface CapitalPoolViewProps {
   items: LoanWithMetrics[];
@@ -30,17 +30,11 @@ interface CapitalPoolViewProps {
   todayISO: string;
   currencySymbol: string;
   addSourceSignal: number;
+  onOpenConvertCash: () => void;
   onUpdateCapital: (next: CapitalPoolData) => void;
 }
 
 const RATE_PRESETS = [0, 1, 1.5, 2, 2.5, 3];
-
-function formatCompactPlan(amount: number, symbol: string): string {
-  if (amount >= 1000 && amount % 1000 === 0) {
-    return `${symbol}${amount / 1000}k`;
-  }
-  return formatCurrency(amount, symbol);
-}
 
 export function CapitalPoolView({
   items,
@@ -48,6 +42,7 @@ export function CapitalPoolView({
   todayISO,
   currencySymbol,
   addSourceSignal,
+  onOpenConvertCash,
   onUpdateCapital,
 }: CapitalPoolViewProps) {
   const [raisedExpanded, setRaisedExpanded] = useState(false);
@@ -158,6 +153,26 @@ export function CapitalPoolView({
     });
   }
 
+  const unconvertedCash = useMemo(() => {
+    let total = 0;
+    let count = 0;
+    for (const { loan } of items) {
+      if (loan.status === 'archived') continue;
+      for (const p of loan.payments) {
+        if (
+          p.status === 'paid' &&
+          p.source === 'manual' &&
+          p.amount > 0 &&
+          !p.convertedTag
+        ) {
+          total += p.amount;
+          count += 1;
+        }
+      }
+    }
+    return { total: round2(total), count };
+  }, [items]);
+
   const spreadPct = analytics.avgLendingMonthlyRate - analytics.avgBorrowingMonthlyRate;
   const currentMonthKey = todayISO.slice(0, 7);
 
@@ -165,19 +180,31 @@ export function CapitalPoolView({
     <div className="space-y-3.5 pb-12">
       {/* BLOCK 1: CAPITAL (Capital Raised + Capital Pool) */}
       <section className="overflow-hidden rounded-2xl border border-border-subtle bg-surface shadow-[0_1px_2px_rgba(20,32,27,0.04)]">
-        <div className="flex items-center justify-between border-b border-border-subtle bg-canvas/40 px-3.5 py-2">
-          <h2 className="text-[11px] font-bold uppercase tracking-wide text-ink-muted">
-            Capital
-          </h2>
-          {analytics.activeRaised > 0 && (
-            <span className="text-[10px] font-medium text-ink-muted tabular-nums">
-              {Math.round(analytics.capitalUtilizationPct)}% deployed · spread{' '}
-              <strong className={spreadPct >= 0 ? 'text-jade' : 'text-rose-accent'}>
-                {formatPercent(analytics.avgLendingMonthlyRate)}
-              </strong>
-              /{formatPercent(analytics.avgBorrowingMonthlyRate)}
-            </span>
-          )}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle bg-canvas/40 px-3.5 py-2">
+          <div className="flex items-center gap-2">
+            <h2 className="text-[11px] font-bold uppercase tracking-wide text-ink-muted">
+              Capital
+            </h2>
+            {analytics.activeRaised > 0 && (
+              <span className="hidden text-[10px] font-medium text-ink-muted tabular-nums sm:inline">
+                {Math.round(analytics.capitalUtilizationPct)}% deployed ·{' '}
+                <strong className={spreadPct >= 0 ? 'text-jade' : 'text-rose-accent'}>
+                  {formatPercent(analytics.avgLendingMonthlyRate)}
+                </strong>
+                /{formatPercent(analytics.avgBorrowingMonthlyRate)}
+              </span>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={onOpenConvertCash}
+            className="inline-flex items-center gap-1 rounded-md border border-border-subtle bg-surface px-2 py-0.5 text-[10px] font-semibold text-ink-secondary transition hover:border-jade hover:text-jade tabular-nums"
+          >
+            <ArrowRightLeft className="h-2.5 w-2.5" />
+            {unconvertedCash.count > 0
+              ? `Convert Cash · ${formatCurrency(unconvertedCash.total, currencySymbol)}`
+              : 'Convert Cash'}
+          </button>
         </div>
 
         {/* 1a. Capital Raised (expandable -> all sources, compact/narrow rows) */}
@@ -425,7 +452,7 @@ export function CapitalPoolView({
           )}
         </div>
 
-        {/* 1b. Capital Pool (Cash in hand -> expandable 3-month M/W/D forecast) */}
+        {/* 1b. Capital Pool (expandable M/W/D timeline through last active loan end) */}
         <div className="border-t border-border-subtle">
           <button
             type="button"
@@ -434,29 +461,11 @@ export function CapitalPoolView({
             className="flex w-full items-center justify-between gap-2 px-3.5 py-3 text-left transition hover:bg-surface-muted/40"
           >
             <div className="min-w-0">
-              <div className="flex items-center gap-1.5">
-                <Wallet className="h-3.5 w-3.5 shrink-0 text-jade" />
-                <span className="text-xs font-bold text-ink">Capital Pool</span>
-                <span className="text-[10px] text-ink-muted">· Cash in hand</span>
-              </div>
+              <div className="text-xs font-bold text-ink">Capital Pool</div>
               <div className="mt-0.5 text-[10px] text-ink-muted tabular-nums">
                 Lent {formatCurrency(analytics.totalLent, currencySymbol)} · Collected{' '}
-                {formatCurrency(analytics.totalCollected, currencySymbol)} · Out{' '}
-                {formatCurrency(analytics.totalPrincipalOutstanding, currencySymbol)} P
+                {formatCurrency(analytics.totalCollected, currencySymbol)}
               </div>
-              {analytics.planCapacities.length > 0 && (
-                <div className="mt-1 flex flex-wrap items-center gap-1 text-[9px] tabular-nums">
-                  <span className="text-ink-muted">Can fund:</span>
-                  {analytics.planCapacities.slice(0, 3).map((p) => (
-                    <span
-                      key={p.amount}
-                      className="rounded-full bg-jade-soft px-1.5 py-px font-semibold text-jade"
-                    >
-                      {p.count}× {formatCompactPlan(p.amount, currencySymbol)}
-                    </span>
-                  ))}
-                </div>
-              )}
             </div>
 
             <div className="flex shrink-0 items-center gap-2 tabular-nums">
@@ -878,8 +887,8 @@ export function CapitalPoolView({
           </div>
         </div>
 
-        {/* Monthly P&L Cards (Historical + Current + Future through last active loan end) */}
-        <div className="space-y-2 bg-canvas/35 p-2.5 sm:p-3">
+        {/* Monthly P&L Rows (compact collapsed row; rich visual grid inside expanded panel) */}
+        <div className="divide-y divide-border-subtle">
           {analytics.expectedMonthlyPnL.map((row) => {
             const isOpen = expandedPnLMonth === row.month;
             const totalDeductions = row.totalExpenses + row.waivedLoss;
@@ -890,128 +899,166 @@ export function CapitalPoolView({
               totalDeductions > 0 ? Math.min(100, (totalDeductions / barBase) * 100) : 0;
 
             return (
-              <div
-                key={row.month}
-                className="overflow-hidden rounded-xl border border-border-subtle bg-surface shadow-[0_1px_2px_rgba(20,32,27,0.03)] transition hover:border-border-strong"
-              >
+              <div key={row.month}>
                 <button
                   type="button"
                   onClick={() => setExpandedPnLMonth(isOpen ? null : row.month)}
                   aria-expanded={isOpen}
-                  className="w-full px-3 py-2.5 text-left"
+                  className="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left transition hover:bg-surface-muted/40"
                 >
-                  {/* Top Row: Month + Period pill + Net Earnings */}
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex min-w-0 items-center gap-1.5">
-                      <span className="text-xs font-extrabold text-ink">{row.label}</span>
-                      {row.periodKind === 'past' && (
-                        <span className="rounded-full bg-surface-muted px-1.5 py-px text-[9px] font-semibold text-ink-muted">
-                          Actual
+                  <div className="flex min-w-0 items-center gap-2">
+                    <ChevronDown
+                      className={`h-3.5 w-3.5 shrink-0 text-ink-muted transition-transform duration-200 ${
+                        isOpen ? 'rotate-180 text-ink' : '-rotate-90'
+                      }`}
+                    />
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 text-xs font-bold text-ink">
+                        <span>{row.label}</span>
+                        {row.periodKind === 'past' && (
+                          <span className="rounded-full bg-surface-muted px-1.5 py-px text-[9px] font-semibold text-ink-muted">
+                            Actual
+                          </span>
+                        )}
+                        {row.month === currentMonthKey && (
+                          <span className="rounded-full bg-jade-soft px-1.5 py-px text-[9px] font-bold text-jade">
+                            Current
+                          </span>
+                        )}
+                        {row.periodKind === 'future' && (
+                          <span className="rounded-full bg-indigo-soft px-1.5 py-px text-[9px] font-semibold text-indigo-accent">
+                            Est.
+                          </span>
+                        )}
+                      </div>
+                      <div className="mt-0.5 text-[10px] text-ink-muted tabular-nums">
+                        Gross{' '}
+                        <span className="font-semibold text-jade">
+                          {formatCurrency(row.grossProfit, currencySymbol)}
                         </span>
-                      )}
-                      {row.month === currentMonthKey && (
-                        <span className="rounded-full bg-jade-soft px-1.5 py-px text-[9px] font-bold text-jade">
-                          Current
+                        {' · '}
+                        Exp{' '}
+                        <span className="font-semibold text-rose-accent">
+                          {formatCurrency(row.totalExpenses, currencySymbol)}
                         </span>
-                      )}
-                      {row.periodKind === 'future' && (
-                        <span className="rounded-full bg-indigo-soft px-1.5 py-px text-[9px] font-semibold text-indigo-accent">
-                          Est.
-                        </span>
-                      )}
-                    </div>
-
-                    <div className="flex shrink-0 items-center gap-1.5 tabular-nums">
-                      <span
-                        className={`rounded-full px-2 py-0.5 text-[11px] font-extrabold ${
-                          row.netEarnings >= 0
-                            ? 'bg-jade-soft text-jade'
-                            : 'bg-rose-soft text-rose-accent'
-                        }`}
-                      >
-                        {row.netEarnings >= 0 ? '+' : ''}
-                        {formatCurrency(row.netEarnings, currencySymbol)} net
-                      </span>
-                      <ChevronDown
-                        className={`h-3.5 w-3.5 text-ink-muted transition-transform duration-200 ${
-                          isOpen ? 'rotate-180 text-ink' : ''
-                        }`}
-                      />
-                    </div>
-                  </div>
-
-                  {/* 4-Metric Compact Grid */}
-                  <div className="mt-2 grid grid-cols-2 gap-1.5 text-[10px] tabular-nums sm:grid-cols-4">
-                    <div className="rounded-lg bg-canvas/70 px-2 py-1.5">
-                      <div className="text-[9px] font-semibold uppercase text-ink-muted">
-                        Collections
-                      </div>
-                      <div className="mt-0.5 text-[11px] font-bold text-ink">
-                        {formatCurrency(row.grossCollections, currencySymbol)}
-                      </div>
-                    </div>
-
-                    <div className="rounded-lg bg-canvas/70 px-2 py-1.5">
-                      <div className="text-[9px] font-semibold uppercase text-ink-muted">
-                        Gross Profit
-                      </div>
-                      <div className="mt-0.5 text-[11px] font-bold text-jade">
-                        {formatCurrency(row.grossProfit, currencySymbol)}
-                      </div>
-                    </div>
-
-                    <div className="rounded-lg bg-canvas/70 px-2 py-1.5">
-                      <div className="text-[9px] font-semibold uppercase text-ink-muted">
-                        Expenses
-                      </div>
-                      <div
-                        className={`mt-0.5 text-[11px] font-bold ${
-                          row.totalExpenses > 0 ? 'text-rose-accent' : 'text-ink-muted'
-                        }`}
-                      >
-                        {row.totalExpenses > 0
-                          ? `−${formatCurrency(row.totalExpenses, currencySymbol)}`
-                          : formatCurrency(0, currencySymbol)}
-                      </div>
-                    </div>
-
-                    <div className="rounded-lg bg-canvas/70 px-2 py-1.5">
-                      <div className="text-[9px] font-semibold uppercase text-ink-muted">
-                        Waived
-                      </div>
-                      <div
-                        className={`mt-0.5 text-[11px] font-bold ${
-                          row.waivedLoss > 0 ? 'text-amber-accent' : 'text-ink-muted'
-                        }`}
-                      >
-                        {row.waivedLoss > 0
-                          ? `−${formatCurrency(row.waivedLoss, currencySymbol)}`
-                          : formatCurrency(0, currencySymbol)}
+                        {row.waivedLoss > 0 && (
+                          <>
+                            {' · '}
+                            <span className="text-amber-accent">
+                              Waived {formatCurrency(row.waivedLoss, currencySymbol)}
+                            </span>
+                          </>
+                        )}
                       </div>
                     </div>
                   </div>
 
-                  {/* Subtle Profit vs Expense Bar */}
-                  {(row.grossProfit > 0 || totalDeductions > 0) && (
-                    <div className="mt-2 flex h-1.5 w-full overflow-hidden rounded-full bg-surface-muted">
-                      {netPct > 0 && (
-                        <div
-                          className="h-full bg-jade transition-all duration-300"
-                          style={{ width: `${netPct}%` }}
-                        />
-                      )}
-                      {dedPct > 0 && (
-                        <div
-                          className="h-full bg-rose-accent/80 transition-all duration-300"
-                          style={{ width: `${Math.min(100 - netPct, dedPct)}%` }}
-                        />
-                      )}
+                  <div className="shrink-0 text-right tabular-nums">
+                    <div
+                      className={`text-sm font-extrabold ${
+                        row.netEarnings >= 0 ? 'text-jade' : 'text-rose-accent'
+                      }`}
+                    >
+                      {row.netEarnings >= 0 ? '+' : ''}
+                      {formatCurrency(row.netEarnings, currencySymbol)}
                     </div>
-                  )}
+                    <div className="text-[9px] text-ink-muted">net</div>
+                  </div>
                 </button>
 
                 {isOpen && (
-                  <div className="space-y-1.5 border-t border-border-subtle/70 bg-canvas/55 px-3 py-2.5 text-[11px] text-ink-secondary tabular-nums">
+                  <div className="space-y-2.5 border-t border-border-subtle/70 bg-canvas/55 px-3.5 py-3 text-[11px] text-ink-secondary tabular-nums">
+                    {/* Visual 4-Metric Card Grid */}
+                    <div className="grid grid-cols-2 gap-1.5 text-[10px] sm:grid-cols-4">
+                      <div className="rounded-lg border border-border-subtle/70 bg-surface px-2.5 py-2">
+                        <div className="text-[9px] font-semibold uppercase text-ink-muted">
+                          Collections
+                        </div>
+                        <div className="mt-0.5 text-xs font-extrabold text-ink">
+                          {formatCurrency(row.grossCollections, currencySymbol)}
+                        </div>
+                      </div>
+
+                      <div className="rounded-lg border border-border-subtle/70 bg-surface px-2.5 py-2">
+                        <div className="text-[9px] font-semibold uppercase text-ink-muted">
+                          Gross Profit
+                        </div>
+                        <div className="mt-0.5 text-xs font-extrabold text-jade">
+                          {formatCurrency(row.grossProfit, currencySymbol)}
+                        </div>
+                      </div>
+
+                      <div className="rounded-lg border border-border-subtle/70 bg-surface px-2.5 py-2">
+                        <div className="text-[9px] font-semibold uppercase text-ink-muted">
+                          Expenses
+                        </div>
+                        <div
+                          className={`mt-0.5 text-xs font-extrabold ${
+                            row.totalExpenses > 0 ? 'text-rose-accent' : 'text-ink-muted'
+                          }`}
+                        >
+                          {row.totalExpenses > 0
+                            ? `−${formatCurrency(row.totalExpenses, currencySymbol)}`
+                            : formatCurrency(0, currencySymbol)}
+                        </div>
+                      </div>
+
+                      <div className="rounded-lg border border-border-subtle/70 bg-surface px-2.5 py-2">
+                        <div className="text-[9px] font-semibold uppercase text-ink-muted">
+                          Waived
+                        </div>
+                        <div
+                          className={`mt-0.5 text-xs font-extrabold ${
+                            row.waivedLoss > 0 ? 'text-amber-accent' : 'text-ink-muted'
+                          }`}
+                        >
+                          {row.waivedLoss > 0
+                            ? `−${formatCurrency(row.waivedLoss, currencySymbol)}`
+                            : formatCurrency(0, currencySymbol)}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Profit vs Expense Retention Bar */}
+                    {(row.grossProfit > 0 || totalDeductions > 0) && (
+                      <div>
+                        <div className="flex h-1.5 w-full overflow-hidden rounded-full bg-surface-muted">
+                          {netPct > 0 && (
+                            <div
+                              className="h-full bg-jade transition-all duration-300"
+                              style={{ width: `${netPct}%` }}
+                            />
+                          )}
+                          {dedPct > 0 && (
+                            <div
+                              className="h-full bg-rose-accent/80 transition-all duration-300"
+                              style={{ width: `${Math.min(100 - netPct, dedPct)}%` }}
+                            />
+                          )}
+                        </div>
+                        <div className="mt-1 flex justify-between text-[9px] text-ink-muted">
+                          <span>
+                            {row.grossProfit > 0
+                              ? `${Math.round((row.netEarnings / row.grossProfit) * 100)}% retained`
+                              : 'No gross profit'}
+                          </span>
+                          <span>
+                            Net{' '}
+                            <strong
+                              className={
+                                row.netEarnings >= 0 ? 'text-jade' : 'text-rose-accent'
+                              }
+                            >
+                              {row.netEarnings >= 0 ? '+' : ''}
+                              {formatCurrency(row.netEarnings, currencySymbol)}
+                            </strong>
+                          </span>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Detailed Line Items */}
+                    <div className="space-y-1.5 rounded-xl border border-border-subtle/70 bg-surface px-3 py-2.5">
                     <div className="flex justify-between">
                       <span>Gross collections</span>
                       <span className="font-semibold text-ink">
@@ -1100,6 +1147,7 @@ export function CapitalPoolView({
                         </span>
                       </div>
                     )}
+                    </div>
                   </div>
                 )}
               </div>

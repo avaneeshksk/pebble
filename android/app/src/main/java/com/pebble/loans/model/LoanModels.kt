@@ -4,24 +4,32 @@ data class PaymentEntry(
     val id: String,
     val date: String,
     val amount: Double,
-    val status: String, // "paid" | "excused"
+    val status: String, // "paid" | "waived"
     val source: String, // "sms" | "manual" | "csv"
     val ref: String,
     val note: String,
     val rawMessage: String,
     val createdAt: String,
+    val convertedTag: String = "", // "" | "C" | "L"
+    val convertedInfo: String = "",
 ) {
-    fun toFirestoreMap(): Map<String, Any> = mapOf(
-        "id" to id,
-        "date" to date,
-        "amount" to amount,
-        "status" to status,
-        "source" to source,
-        "ref" to ref.take(100),
-        "note" to note.take(300),
-        "rawMessage" to rawMessage.take(600),
-        "createdAt" to createdAt,
-    )
+    fun toFirestoreMap(): Map<String, Any> = buildMap {
+        put("id", id)
+        put("date", date)
+        put("amount", amount)
+        put("status", status)
+        put("source", source)
+        put("ref", ref.take(100))
+        put("note", note.take(300))
+        put("rawMessage", rawMessage.take(600))
+        put("createdAt", createdAt)
+        if (convertedTag == "C" || convertedTag == "L") {
+            put("convertedTag", convertedTag)
+            if (convertedInfo.isNotBlank()) {
+                put("convertedInfo", convertedInfo.take(240))
+            }
+        }
+    }
 
     companion object {
         fun fromMap(map: Map<*, *>): PaymentEntry = PaymentEntry(
@@ -34,6 +42,8 @@ data class PaymentEntry(
             note = map["note"] as? String ?: "",
             rawMessage = map["rawMessage"] as? String ?: "",
             createdAt = map["createdAt"] as? String ?: "",
+            convertedTag = (map["convertedTag"] as? String ?: "").let { if (it == "C" || it == "L") it else "" },
+            convertedInfo = map["convertedInfo"] as? String ?: "",
         )
     }
 }

@@ -530,6 +530,12 @@ export function sanitizeLoanForFirestore(loan: Loan): Loan {
       note: (p.note || '').slice(0, 300),
       rawMessage: (p.rawMessage || '').slice(0, 600),
       createdAt: p.createdAt,
+      ...(p.convertedTag === 'C' || p.convertedTag === 'L'
+        ? {
+            convertedTag: p.convertedTag,
+            ...(p.convertedInfo ? { convertedInfo: p.convertedInfo.slice(0, 240) } : {}),
+          }
+        : {}),
     })),
     status: loan.status,
     createdAt: loan.createdAt,

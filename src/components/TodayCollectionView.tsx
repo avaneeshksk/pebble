@@ -357,12 +357,32 @@ export function TodayCollectionView({
                         )}
                         {row.hasSms && (
                           <span className="rounded bg-surface-muted px-1 py-px font-mono text-[9px] text-ink-secondary">
-                            SMS
+                            UPI
                           </span>
                         )}
                         {row.hasCash && (
                           <span className="rounded bg-surface-muted px-1 py-px font-mono text-[9px] text-ink-secondary">
                             CASH
+                          </span>
+                        )}
+                        {row.entry?.entries.some(
+                          (e) => e.status === 'paid' && e.source === 'manual' && e.convertedTag === 'C',
+                        ) && (
+                          <span
+                            className="rounded bg-indigo-soft px-1 py-px text-[9px] font-bold text-indigo-accent"
+                            title="Converted to UPI"
+                          >
+                            C
+                          </span>
+                        )}
+                        {row.entry?.entries.some(
+                          (e) => e.status === 'paid' && e.source === 'manual' && e.convertedTag === 'L',
+                        ) && (
+                          <span
+                            className="rounded bg-amber-soft px-1 py-px text-[9px] font-bold text-amber-accent"
+                            title="Converted to Loaned"
+                          >
+                            L
                           </span>
                         )}
                       </div>

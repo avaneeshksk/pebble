@@ -30,6 +30,7 @@ interface LoanCardProps {
   onQuickMarkPaid: (loan: Loan, dateISO: string) => void;
   onOpenPaymentModal: (loan: Loan, dateISO: string) => void;
   onDeletePaymentEntry: (loan: Loan, paymentId: string) => void;
+  onUndoCashConversion?: (loan: Loan, paymentId: string) => void;
   onEditLoan: (loan: Loan) => void;
   onAddBonusGrace: (loan: Loan, delta: number) => void;
   onToggleLoanStatus: (loan: Loan, nextStatus: Loan['status']) => void;
@@ -118,6 +119,7 @@ export function LoanCard({
   onQuickMarkPaid,
   onOpenPaymentModal,
   onDeletePaymentEntry,
+  onUndoCashConversion,
   onEditLoan,
   onAddBonusGrace,
   onToggleLoanStatus,
@@ -650,12 +652,32 @@ export function LoanCard({
                               )}
                               {hasSms && (
                                 <span className="rounded bg-surface-muted px-1 py-px font-mono text-[9px] text-ink-secondary">
-                                  SMS
+                                  UPI
                                 </span>
                               )}
                               {hasCash && (
                                 <span className="rounded bg-surface-muted px-1 py-px font-mono text-[9px] text-ink-secondary">
                                   CASH
+                                </span>
+                              )}
+                              {row.entries.some(
+                                (e) => e.status === 'paid' && e.source === 'manual' && e.convertedTag === 'C',
+                              ) && (
+                                <span
+                                  className="rounded bg-indigo-soft px-1 py-px text-[9px] font-bold text-indigo-accent"
+                                  title="Converted to UPI"
+                                >
+                                  C
+                                </span>
+                              )}
+                              {row.entries.some(
+                                (e) => e.status === 'paid' && e.source === 'manual' && e.convertedTag === 'L',
+                              ) && (
+                                <span
+                                  className="rounded bg-amber-soft px-1 py-px text-[9px] font-bold text-amber-accent"
+                                  title="Converted to Loaned"
+                                >
+                                  L
                                 </span>
                               )}
                               {!row.isCatchup && row.paidAmount > 0 && (
@@ -771,7 +793,11 @@ export function LoanCard({
                                     {formatDisplayDate(s.date, { omitYear: true })}
                                   </span>{' '}
                                   ({formatCurrency(s.amount, currencySymbol)} ·{' '}
-                                  {s.source === 'manual' ? 'CASH' : s.source.toUpperCase()})
+                                  {s.source === 'manual'
+                                    ? 'CASH'
+                                    : s.source === 'sms'
+                                      ? 'UPI'
+                                      : s.source.toUpperCase()})
                                 </span>
                               ))}
                             </div>
@@ -831,7 +857,9 @@ export function LoanCard({
                                 const srcLabel =
                                   entry.source === 'manual'
                                     ? 'CASH'
-                                    : entry.source.toUpperCase();
+                                    : entry.source === 'sms'
+                                      ? 'UPI'
+                                      : entry.source.toUpperCase();
                                 const isPaid = entry.status === 'paid';
                                 const isWaived = entry.status === 'waived';
                                 return (
@@ -839,19 +867,59 @@ export function LoanCard({
                                     key={entry.id}
                                     className="flex items-center justify-between gap-2 rounded-lg bg-surface px-2 py-1 text-[10px]"
                                   >
-                                    <div className="min-w-0 truncate">
-                                      <span className="rounded bg-surface-muted px-1 py-px font-mono text-[9px] text-ink-secondary">
-                                        {srcLabel}
-                                      </span>
-                                      <span className="ml-1.5 font-semibold text-ink">
-                                        {isWaived
-                                          ? `Waived ${formatCurrency(entry.amount, currencySymbol)}`
-                                          : isPaid
-                                            ? formatCurrency(entry.amount, currencySymbol)
-                                            : 'Legacy entry'}
-                                      </span>
-                                      {entry.note && (
-                                        <span className="ml-1.5 text-ink-muted">{entry.note}</span>
+                                    <div className="min-w-0">
+                                      <div className="flex flex-wrap items-center gap-1">
+                                        <span className="rounded bg-surface-muted px-1 py-px font-mono text-[9px] text-ink-secondary">
+                                          {srcLabel}
+                                        </span>
+                                        {entry.convertedTag && (
+                                          <span
+                                            className={`rounded px-1 py-px text-[9px] font-bold ${
+                                              entry.convertedTag === 'C'
+                                                ? 'bg-indigo-soft text-indigo-accent'
+                                                : 'bg-amber-soft text-amber-accent'
+                                            }`}
+                                            title={
+                                              entry.convertedTag === 'C'
+                                                ? 'Converted to UPI'
+                                                : 'Converted to Loaned'
+                                            }
+                                          >
+                                            {entry.convertedTag}
+                                          </span>
+                                        )}
+                                        <span className="font-semibold text-ink">
+                                          {isWaived
+                                            ? `Waived ${formatCurrency(entry.amount, currencySymbol)}`
+                                            : isPaid
+                                              ? formatCurrency(entry.amount, currencySymbol)
+                                              : 'Legacy entry'}
+                                        </span>
+                                        {entry.note && (
+                                          <span className="text-ink-muted">{entry.note}</span>
+                                        )}
+                                      </div>
+                                      {entry.convertedTag && (
+                                        <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[9px] text-ink-muted">
+                                          <span>
+                                            {entry.convertedTag === 'C'
+                                              ? 'Converted to UPI'
+                                              : 'Converted to Loaned'}
+                                            {entry.convertedInfo ? ` · ${entry.convertedInfo}` : ''}
+                                          </span>
+                                          {onUndoCashConversion && (
+                                            <button
+                                              type="button"
+                                              onClick={(e) => {
+                                                e.stopPropagation();
+                                                onUndoCashConversion(loan, entry.id);
+                                              }}
+                                              className="font-semibold text-jade hover:underline"
+                                            >
+                                              Undo
+                                            </button>
+                                          )}
+                                        </div>
                                       )}
                                     </div>
                                     <button

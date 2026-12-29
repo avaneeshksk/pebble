@@ -172,8 +172,28 @@ export function PaymentModal({
                           : formatCurrency(entry.amount, currencySymbol)}
                       </span>
                       <span className="ml-1.5 rounded bg-surface-muted px-1 py-px font-mono text-[9px] text-ink-secondary uppercase">
-                        {entry.source === 'manual' ? 'CASH' : entry.source}
+                        {entry.source === 'manual'
+                          ? 'CASH'
+                          : entry.source === 'sms'
+                            ? 'UPI'
+                            : entry.source}
                       </span>
+                      {entry.convertedTag && (
+                        <span
+                          className={`ml-1 rounded px-1 py-px text-[9px] font-bold ${
+                            entry.convertedTag === 'C'
+                              ? 'bg-indigo-soft text-indigo-accent'
+                              : 'bg-amber-soft text-amber-accent'
+                          }`}
+                          title={
+                            entry.convertedTag === 'C'
+                              ? 'Converted to UPI'
+                              : 'Converted to Loaned'
+                          }
+                        >
+                          {entry.convertedTag}
+                        </span>
+                      )}
                       {entry.note && (
                         <span className="ml-1.5 text-[11px] text-ink-muted">{entry.note}</span>
                       )}

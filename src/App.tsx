@@ -84,6 +84,7 @@ import { LoanFormModal, LoanFormPrefill } from './components/LoanFormModal';
 import { SmsImportModal } from './components/SmsImportModal';
 import { PaymentModal } from './components/PaymentModal';
 import { CloseLoanModal } from './components/CloseLoanModal';
+import { ConvertCashModal } from './components/ConvertCashModal';
 import { SettingsModal } from './components/SettingsModal';
 
 type FilterTab = 'active' | 'pending' | 'grace' | 'completed' | 'all' | 'archived';
@@ -209,6 +210,7 @@ export function App() {
   const [closeLoanId, setCloseLoanId] = useState<string | null>(null);
 
   const [showSettings, setShowSettings] = useState(false);
+  const [showConvertCashModal, setShowConvertCashModal] = useState(false);
   const [toast, setToast] = useState<ToastState | null>(null);
 
   const notify = useCallback((message: string, tone: ToastState['tone'] = 'success') => {
@@ -823,6 +825,82 @@ export function App() {
     notify(`+${delta} grace day for ${loan.borrowerName}.`);
   }
 
+  function handleConvertCashEntries(
+    targets: Array<{ loanId: string; paymentId: string }>,
+    tag: 'C' | 'L',
+    info: string,
+  ) {
+    if (targets.length === 0) return;
+    const byLoan = new Map<string, Set<string>>();
+    for (const t of targets) {
+      let set = byLoan.get(t.loanId);
+      if (!set) {
+        set = new Set();
+        byLoan.set(t.loanId, set);
+      }
+      set.add(t.paymentId);
+    }
+
+    const nowIso = new Date().toISOString();
+    const touchedLoans: Loan[] = [];
+    const nextAllLoans = loans.map((loan) => {
+      const paymentIds = byLoan.get(loan.id);
+      if (!paymentIds) return loan;
+      const updated = sanitizeLoanForFirestore({
+        ...loan,
+        payments: loan.payments.map((p) =>
+          paymentIds.has(p.id)
+            ? {
+                ...p,
+                convertedTag: tag,
+                ...(info ? { convertedInfo: info } : {}),
+              }
+            : p,
+        ),
+        updatedAt: nowIso,
+      });
+      touchedLoans.push(updated);
+      return updated;
+    });
+
+    if (touchedLoans.length === 0) return;
+    setLoans(nextAllLoans);
+    if (!isCloudMode) saveLocalLoans(nextAllLoans);
+
+    if (isNative) {
+      nativeBatchUpsertLoans(touchedLoans);
+    } else if (user && isFirebaseConfigured) {
+      void batchUpsertCloudLoans(user.uid, touchedLoans).catch((err) => {
+        notify(
+          err instanceof Error
+            ? `Could not save conversions: ${err.message}`
+            : 'Could not save conversions.',
+          'error',
+        );
+      });
+    }
+
+    notify(
+      tag === 'C'
+        ? `Marked ${targets.length} cash ${targets.length === 1 ? 'entry' : 'entries'} as UPI (C).`
+        : `Marked ${targets.length} cash ${targets.length === 1 ? 'entry' : 'entries'} as Loaned (L).`,
+    );
+  }
+
+  function handleUndoCashConversion(loan: Loan, paymentId: string) {
+    const updated: Loan = {
+      ...loan,
+      payments: loan.payments.map((p) => {
+        if (p.id !== paymentId) return p;
+        const { convertedTag: _tag, convertedInfo: _info, ...rest } = p;
+        return rest;
+      }),
+      updatedAt: new Date().toISOString(),
+    };
+    void persistLoan(updated);
+    notify(`Removed conversion tag for ${loan.borrowerName}.`, 'info');
+  }
+
   function handleToggleLoanStatus(loan: Loan, nextStatus: Loan['status']) {
     void persistLoan({
       ...loan,
@@ -1356,6 +1434,7 @@ export function App() {
             todayISO={todayISO}
             currencySymbol={preferences.currencySymbol}
             addSourceSignal={addCapitalSignal}
+            onOpenConvertCash={() => setShowConvertCashModal(true)}
             onUpdateCapital={(next) => void persistCapitalPool(next)}
           />
         ) : (
@@ -1598,6 +1677,7 @@ export function App() {
                   setPaymentModalState({ loanId: loan.id, date })
                 }
                 onDeletePaymentEntry={handleDeletePaymentEntry}
+                onUndoCashConversion={handleUndoCashConversion}
                 onEditLoan={(loan) => {
                   setEditingLoan(loan);
                   setShowLoanModal(true);
@@ -1663,6 +1743,15 @@ export function App() {
           currencySymbol={preferences.currencySymbol}
           onClose={() => setCloseLoanId(null)}
           onConfirmClose={handleConfirmClose}
+        />
+      )}
+
+      {showConvertCashModal && (
+        <ConvertCashModal
+          loans={loans}
+          currencySymbol={preferences.currencySymbol}
+          onClose={() => setShowConvertCashModal(false)}
+          onConfirmConvert={handleConvertCashEntries}
         />
       )}
 

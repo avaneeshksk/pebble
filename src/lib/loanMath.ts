@@ -35,7 +35,9 @@ export function formatInstallmentCount(value: number): string {
 
 export function formatPercent(value: number): string {
   if (!Number.isFinite(value)) return '0%';
-  return `${value.toFixed(value % 1 === 0 ? 0 : 1)}%`;
+  const rounded = Math.round(value * 100) / 100;
+  const safe = Object.is(rounded, -0) ? 0 : rounded;
+  return `${safe.toFixed(2).replace(/\.?0+$/, '')}%`;
 }
 
 /** Split an amount into pro-rata principal and interest components that sum exactly to amount. */

@@ -4,6 +4,7 @@ import { Loan, PaymentEntry } from '../types';
 import { formatDisplayDate } from '../lib/date';
 import { formatCurrency, round2 } from '../lib/loanMath';
 import { isAndroidNativeApp, NativeSmsItem } from '../lib/nativeBridge';
+import { CustomSelect, CustomSelectOption } from './CustomSelect';
 
 export interface CashEntryItem {
   loan: Loan;
@@ -457,22 +458,26 @@ export function ConvertCashModal({
                 <label className="block text-xs font-semibold text-ink-secondary">
                   Select logged deposit message (optional)
                 </label>
-                <select
+                <CustomSelect
                   value={selectedMsgId}
-                  onChange={(e) => setSelectedMsgId(e.target.value)}
-                  className="mt-1 w-full rounded-xl border border-border-subtle bg-surface px-3 py-2 text-xs text-ink outline-none focus:border-jade focus:ring-2 focus:ring-jade/15"
-                >
-                  <option value="">
-                    {loadingAlerts
-                      ? 'Loading recent credit messages...'
-                      : '— None / Enter note below —'}
-                  </option>
-                  {messageOptions.map((opt) => (
-                    <option key={opt.id} value={opt.id}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </select>
+                  onChange={setSelectedMsgId}
+                  ariaLabel="Select logged deposit message"
+                  options={[
+                    {
+                      value: '',
+                      label: loadingAlerts
+                        ? 'Loading recent credit messages...'
+                        : '— None / Enter note below —',
+                    },
+                    ...messageOptions.map(
+                      (opt): CustomSelectOption => ({
+                        value: opt.id,
+                        label: opt.label,
+                      }),
+                    ),
+                  ]}
+                  className="mt-1 w-full rounded-xl border border-border-subtle bg-surface px-3 py-2 text-xs font-medium text-ink focus:border-jade focus:ring-2 focus:ring-jade/15"
+                />
                 {msgDiff !== null && (
                   <p
                     className={`mt-1 text-[10px] font-medium tabular-nums ${
@@ -490,19 +495,21 @@ export function ConvertCashModal({
                 <label className="block text-xs font-semibold text-ink-secondary">
                   Link to loan (optional)
                 </label>
-                <select
+                <CustomSelect
                   value={selectedLoanId}
-                  onChange={(e) => setSelectedLoanId(e.target.value)}
-                  className="mt-1 w-full rounded-xl border border-border-subtle bg-surface px-3 py-2 text-xs text-ink outline-none focus:border-jade focus:ring-2 focus:ring-jade/15"
-                >
-                  <option value="">— None / Enter note below —</option>
-                  {liveLoans.map((l) => (
-                    <option key={l.id} value={l.id}>
-                      {l.borrowerName} · {formatCurrency(l.principal, currencySymbol)} (
-                      {formatDisplayDate(l.disbursedDate || l.startDate, { omitYear: true })})
-                    </option>
-                  ))}
-                </select>
+                  onChange={setSelectedLoanId}
+                  ariaLabel="Link to loan"
+                  options={[
+                    { value: '', label: '— None / Enter note below —' },
+                    ...liveLoans.map(
+                      (l): CustomSelectOption => ({
+                        value: l.id,
+                        label: `${l.borrowerName} · ${formatCurrency(l.principal, currencySymbol)} (${formatDisplayDate(l.disbursedDate || l.startDate, { omitYear: true })})`,
+                      }),
+                    ),
+                  ]}
+                  className="mt-1 w-full rounded-xl border border-border-subtle bg-surface px-3 py-2 text-xs font-medium text-ink focus:border-jade focus:ring-2 focus:ring-jade/15"
+                />
               </div>
             )}
 

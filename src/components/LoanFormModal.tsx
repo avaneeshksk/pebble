@@ -21,6 +21,7 @@ import {
   isAndroidNativeApp,
 } from '../lib/nativeBridge';
 import { mergeKeywords, parseFirstInstallmentMessage } from '../lib/smsParser';
+import { CustomSelect, CustomSelectOption } from './CustomSelect';
 
 export interface LoanFormPrefill {
   borrowerName: string;
@@ -66,9 +67,7 @@ const LOAN_PLANS: LoanPlan[] = [
 function formatPlanLabel(plan: LoanPlan, currencySymbol: string): string {
   const flatRate = ((plan.totalRepayable - plan.principal) / plan.principal) * 100;
   const monthlyRate = flatRate / Math.max(plan.tenureDays / 30, 1 / 30);
-  const rounded = Math.round(monthlyRate * 10) / 10;
-  const rateText = Number.isInteger(rounded) ? `${rounded}%/mo` : `${rounded.toFixed(1)}%/mo`;
-  return `${formatCurrency(plan.principal, currencySymbol)} → ${formatCurrency(plan.totalRepayable, currencySymbol)} · ${plan.tenureDays}d · ${rateText}`;
+  return `${formatCurrency(plan.principal, currencySymbol)} → ${formatCurrency(plan.totalRepayable, currencySymbol)} · ${plan.tenureDays}d · ${formatPercent(monthlyRate)}/mo`;
 }
 
 const TENURE_PRESETS = [60, 70, 80, 90, 100];
@@ -458,19 +457,22 @@ export function LoanFormModal({
                 <Calculator className="h-3.5 w-3.5 text-jade" />
                 Loan Plan
               </div>
-              <select
+              <CustomSelect
                 value={selectedPlanId}
-                onChange={(e) => handlePlanChange(e.target.value)}
-                aria-label="Loan plan"
-                className="w-full sm:w-auto rounded-xl border border-border-strong bg-surface px-2.5 py-1.5 text-[11px] font-semibold text-ink tabular-nums outline-none focus:border-jade focus:ring-2 focus:ring-jade/15"
-              >
-                <option value="custom">Custom</option>
-                {LOAN_PLANS.map((plan) => (
-                  <option key={plan.id} value={plan.id}>
-                    {formatPlanLabel(plan, currencySymbol)}
-                  </option>
-                ))}
-              </select>
+                onChange={handlePlanChange}
+                ariaLabel="Loan plan"
+                align="right"
+                options={[
+                  { value: 'custom', label: 'Custom' },
+                  ...LOAN_PLANS.map(
+                    (plan): CustomSelectOption => ({
+                      value: plan.id,
+                      label: formatPlanLabel(plan, currencySymbol),
+                    }),
+                  ),
+                ]}
+                className="w-full sm:w-auto sm:min-w-[240px] rounded-xl border border-border-strong bg-surface px-2.5 py-1.5 text-[11px] font-semibold text-ink tabular-nums focus:border-jade focus:ring-2 focus:ring-jade/15"
+              />
             </div>
 
             {selectedPlanId === 'custom' && (
@@ -662,20 +664,24 @@ export function LoanFormModal({
             <label className="block text-xs font-semibold text-ink-secondary">
               Cutoff Time Override (optional)
             </label>
-            <select
+            <CustomSelect
               value={cutoffTime}
-              onChange={(e) => setCutoffTime(e.target.value)}
-              className="mt-1 w-full rounded-xl border border-border-subtle bg-surface px-3 py-2 text-xs font-medium text-ink outline-none focus:border-jade focus:ring-2 focus:ring-jade/15"
-            >
-              <option value="">
-                Use app default ({formatCutoffLabel(defaultCutoffTime)})
-              </option>
-              {CUTOFF_OPTIONS.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
+              onChange={setCutoffTime}
+              ariaLabel="Cutoff time override"
+              options={[
+                {
+                  value: '',
+                  label: `Use app default (${formatCutoffLabel(defaultCutoffTime)})`,
+                },
+                ...CUTOFF_OPTIONS.map(
+                  (opt): CustomSelectOption => ({
+                    value: opt.value,
+                    label: opt.label,
+                  }),
+                ),
+              ]}
+              className="mt-1 w-full rounded-xl border border-border-subtle bg-surface px-3 py-2 text-xs font-medium text-ink focus:border-jade focus:ring-2 focus:ring-jade/15"
+            />
           </div>
 
           {/* Phone & 1st Installment SMS Dropdown (replaces visible auto-match keywords) */}
@@ -698,31 +704,41 @@ export function LoanFormModal({
                 <MessageSquareText className="h-3.5 w-3.5 text-jade" />
                 1st Installment SMS (optional)
               </label>
-              <select
+              <CustomSelect
                 value={smsChoice}
-                onChange={(e) => setSmsChoice(e.target.value)}
-                className="mt-1 w-full rounded-xl border border-border-subtle bg-surface px-3 py-2 text-xs font-medium text-ink outline-none focus:border-jade focus:ring-2 focus:ring-jade/15"
-              >
-                <option value="">
-                  {loadingAlerts ? 'Loading recent credit SMS...' : '— None (skip) —'}
-                </option>
-                {prefill?.rawSms && (
-                  <option value="prefill">
-                    Selected transaction{prefill.dailyInstallment ? ` (${formatCurrency(prefill.dailyInstallment, currencySymbol)})` : ''}
-                  </option>
-                )}
-                {recentAlerts.map((alert, idx) => {
-                  const amtText = alert.amount ? formatCurrency(alert.amount, currencySymbol) : '';
-                  const who = alert.senderHint || alert.vpaHint || (alert.senderAddress === 'slice' ? 'slice' : 'Credit');
-                  const tag = alert.senderAddress === 'slice' ? ' [slice]' : '';
-                  return (
-                    <option key={`${alert.timestampMs}_${idx}`} value={`alert:${idx}`}>
-                      {amtText} · {formatDisplayDate(alert.date, { omitYear: true })} · {who}{tag}
-                    </option>
-                  );
-                })}
-                <option value="manual">Enter manually / Paste SMS...</option>
-              </select>
+                onChange={setSmsChoice}
+                ariaLabel="1st installment SMS"
+                align="right"
+                options={[
+                  {
+                    value: '',
+                    label: loadingAlerts ? 'Loading recent credit SMS...' : '— None (skip) —',
+                  },
+                  ...(prefill?.rawSms
+                    ? [
+                        {
+                          value: 'prefill',
+                          label: `Selected transaction${prefill.dailyInstallment ? ` (${formatCurrency(prefill.dailyInstallment, currencySymbol)})` : ''}`,
+                        },
+                      ]
+                    : []),
+                  ...recentAlerts.map((alert, idx): CustomSelectOption => {
+                    const amtText = alert.amount ? formatCurrency(alert.amount, currencySymbol) : '';
+                    const who =
+                      alert.senderHint ||
+                      alert.vpaHint ||
+                      (alert.senderAddress === 'slice' ? 'slice' : 'Credit');
+                    return {
+                      value: `alert:${idx}`,
+                      label: `${amtText} · ${formatDisplayDate(alert.date, { omitYear: true })} · ${who}`,
+                      badge: alert.senderAddress === 'slice' ? 'slice' : undefined,
+                      badgeTone: 'indigo',
+                    };
+                  }),
+                  { value: 'manual', label: 'Enter manually / Paste SMS...' },
+                ]}
+                className="mt-1 w-full rounded-xl border border-border-subtle bg-surface px-3 py-2 text-xs font-medium text-ink focus:border-jade focus:ring-2 focus:ring-jade/15"
+              />
             </div>
           </div>
 

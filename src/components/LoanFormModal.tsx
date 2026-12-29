@@ -46,28 +46,28 @@ interface LoanFormModalProps {
 interface LoanPlan {
   id: string;
   label: string;
-  group: 'under50k' | '50kplus';
   principal: number;
   tenureDays: number;
   totalRepayable: number;
 }
 
 const LOAN_PLANS: LoanPlan[] = [
-  { id: 'p_10k', label: '₹10,000 (10% · 60 days)', group: 'under50k', principal: 10000, tenureDays: 60, totalRepayable: 11000 },
-  { id: 'p_15k', label: '₹15,000 (10% · 60 days)', group: 'under50k', principal: 15000, tenureDays: 60, totalRepayable: 16500 },
-  { id: 'p_20k', label: '₹20,000 (10% · 60 days)', group: 'under50k', principal: 20000, tenureDays: 60, totalRepayable: 22000 },
-  { id: 'p_25k', label: '₹25,000 (10% · 60 days)', group: 'under50k', principal: 25000, tenureDays: 60, totalRepayable: 27500 },
-  { id: 'p_30k', label: '₹30,000 (10% · 60 days)', group: 'under50k', principal: 30000, tenureDays: 60, totalRepayable: 33000 },
-  { id: 'p_40k', label: '₹40,000 (10% · 60 days)', group: 'under50k', principal: 40000, tenureDays: 60, totalRepayable: 44000 },
-  { id: 'p_57k', label: '₹57,300 → ₹70,000 (70 days)', group: '50kplus', principal: 57300, tenureDays: 70, totalRepayable: 70000 },
-  { id: 'p_64k', label: '₹64,600 → ₹80,000 (80 days)', group: '50kplus', principal: 64600, tenureDays: 80, totalRepayable: 80000 },
-  { id: 'p_72k', label: '₹72,100 → ₹90,000 (90 days)', group: '50kplus', principal: 72100, tenureDays: 90, totalRepayable: 90000 },
-  { id: 'p_80k', label: '₹80,000 → ₹1,00,000 (100 days)', group: '50kplus', principal: 80000, tenureDays: 100, totalRepayable: 100000 },
+  { id: 'p_10k', label: '₹10,000 (10% · 60 days)', principal: 10000, tenureDays: 60, totalRepayable: 11000 },
+  { id: 'p_15k', label: '₹15,000 (10% · 60 days)', principal: 15000, tenureDays: 60, totalRepayable: 16500 },
+  { id: 'p_20k', label: '₹20,000 (10% · 60 days)', principal: 20000, tenureDays: 60, totalRepayable: 22000 },
+  { id: 'p_30k', label: '₹30,000 (10% · 60 days)', principal: 30000, tenureDays: 60, totalRepayable: 33000 },
+  { id: 'p_40k', label: '₹40,000 (10% · 60 days)', principal: 40000, tenureDays: 60, totalRepayable: 44000 },
+  { id: 'p_50k', label: '₹50,000 → ₹60,000 (60 days · ₹1,000/d)', principal: 50000, tenureDays: 60, totalRepayable: 60000 },
+  { id: 'p_57k', label: '₹57,300 → ₹70,000 (70 days)', principal: 57300, tenureDays: 70, totalRepayable: 70000 },
+  { id: 'p_64k', label: '₹64,600 → ₹80,000 (80 days)', principal: 64600, tenureDays: 80, totalRepayable: 80000 },
+  { id: 'p_72k', label: '₹72,100 → ₹90,000 (90 days)', principal: 72100, tenureDays: 90, totalRepayable: 90000 },
+  { id: 'p_80k', label: '₹80,000 → ₹1,00,000 (100 days)', principal: 80000, tenureDays: 100, totalRepayable: 100000 },
 ];
 
 const TENURE_PRESETS = [60, 70, 80, 90, 100];
 
 const HIGH_VALUE_PLANS = new Map<number, { tenureDays: number; totalRepayable: number }>([
+  [50000, { tenureDays: 60, totalRepayable: 60000 }],
   [57300, { tenureDays: 70, totalRepayable: 70000 }],
   [64600, { tenureDays: 80, totalRepayable: 80000 }],
   [72100, { tenureDays: 90, totalRepayable: 90000 }],
@@ -139,9 +139,6 @@ export function LoanFormModal({
   );
   const [allowedMissedStr, setAllowedMissedStr] = useState(
     String(existingLoan?.allowedMissedPerMonth ?? defaultAllowedMissedPerMonth),
-  );
-  const [graceBonusStr, setGraceBonusStr] = useState(
-    String(existingLoan?.graceBonusDays ?? 0),
   );
   const [cutoffTime, setCutoffTime] = useState(existingLoan?.cutoffTime ?? '');
 
@@ -370,7 +367,7 @@ export function LoanFormModal({
       disbursedDate,
       startDate,
       allowedMissedPerMonth: Math.max(0, Math.min(31, Number.parseInt(allowedMissedStr, 10) || 0)),
-      graceBonusDays: Math.max(0, Math.min(365, Number.parseInt(graceBonusStr, 10) || 0)),
+      graceBonusDays: existingLoan?.graceBonusDays ?? 0,
       matchKeywords: finalKeywords,
       cutoffTime,
       payments,
@@ -382,9 +379,6 @@ export function LoanFormModal({
     onSave(loan);
     onClose();
   }
-
-  const under50kPlans = LOAN_PLANS.filter((p) => p.group === 'under50k');
-  const highPlans = LOAN_PLANS.filter((p) => p.group === '50kplus');
 
   return (
     <div
@@ -464,20 +458,11 @@ export function LoanFormModal({
                 className="w-full sm:w-auto rounded-xl border border-border-strong bg-surface px-3 py-1.5 text-xs font-semibold text-ink outline-none focus:border-jade focus:ring-2 focus:ring-jade/15"
               >
                 <option value="custom">Custom</option>
-                <optgroup label="Under ₹50,000 (10% · 60 days)">
-                  {under50kPlans.map((plan) => (
-                    <option key={plan.id} value={plan.id}>
-                      {plan.label}
-                    </option>
-                  ))}
-                </optgroup>
-                <optgroup label="₹50,000 & above">
-                  {highPlans.map((plan) => (
-                    <option key={plan.id} value={plan.id}>
-                      {plan.label}
-                    </option>
-                  ))}
-                </optgroup>
+                {LOAN_PLANS.map((plan) => (
+                  <option key={plan.id} value={plan.id}>
+                    {plan.label}
+                  </option>
+                ))}
               </select>
             </div>
 
@@ -584,23 +569,43 @@ export function LoanFormModal({
                   {formatPercent(preview.monthlyRate)}/mo
                 </div>
               </div>
-              <div className={selectedPlan ? 'col-span-2 sm:col-span-4 border-t border-border-subtle/70 pt-2 flex items-center justify-between' : ''}>
-                <div className="text-[10px] font-semibold uppercase text-ink-muted">Daily Installment</div>
-                <div className="text-right">
-                  <span className="mt-0.5 text-sm font-bold text-ink">
-                    {formatCurrency(preview.dailyInstallment, currencySymbol)}
-                  </span>
-                  <span className="ml-1.5 text-[10px] text-ink-muted">
-                    (P {formatCurrency(preview.principalPerDay, currencySymbol)} · I{' '}
-                    {formatCurrency(preview.interestPerDay, currencySymbol)})
-                  </span>
+              <div
+                className={
+                  selectedPlan
+                    ? 'col-span-2 sm:col-span-4 border-t border-border-subtle/70 pt-2 flex items-center justify-between'
+                    : ''
+                }
+              >
+                <div className="text-[10px] font-semibold uppercase text-ink-muted">
+                  Daily Installment
                 </div>
+                {selectedPlan ? (
+                  <div className="text-right">
+                    <span className="text-sm font-bold text-ink">
+                      {formatCurrency(preview.dailyInstallment, currencySymbol)}
+                    </span>
+                    <span className="ml-1.5 text-[10px] text-ink-muted">
+                      (P {formatCurrency(preview.principalPerDay, currencySymbol)} · I{' '}
+                      {formatCurrency(preview.interestPerDay, currencySymbol)})
+                    </span>
+                  </div>
+                ) : (
+                  <>
+                    <div className="mt-0.5 text-sm font-bold text-ink">
+                      {formatCurrency(preview.dailyInstallment, currencySymbol)}
+                    </div>
+                    <div className="text-[10px] text-ink-muted">
+                      P {formatCurrency(preview.principalPerDay, currencySymbol)} · I{' '}
+                      {formatCurrency(preview.interestPerDay, currencySymbol)}
+                    </div>
+                  </>
+                )}
               </div>
             </div>
           </div>
 
           {/* Dates & Grace Rules */}
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
             <div>
               <label className="block text-xs font-semibold text-ink-secondary">
                 Disbursed Date
@@ -629,7 +634,7 @@ export function LoanFormModal({
                 </p>
               )}
             </div>
-            <div>
+            <div className="col-span-2 sm:col-span-1">
               <label className="block text-xs font-semibold text-ink-secondary">
                 Grace / Month
               </label>
@@ -642,20 +647,6 @@ export function LoanFormModal({
                 className="mt-1 w-full rounded-xl border border-border-subtle bg-surface px-3 py-2 text-sm text-ink tabular-nums outline-none focus:border-jade focus:ring-2 focus:ring-jade/15"
               />
               <p className="mt-1 text-[10px] text-ink-muted">Usually 3 days/mo</p>
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-ink-secondary">
-                Bonus Flex Days
-              </label>
-              <input
-                type="number"
-                min="0"
-                max="365"
-                value={graceBonusStr}
-                onChange={(e) => setGraceBonusStr(e.target.value)}
-                className="mt-1 w-full rounded-xl border border-border-subtle bg-surface px-3 py-2 text-sm text-ink tabular-nums outline-none focus:border-jade focus:ring-2 focus:ring-jade/15"
-              />
-              <p className="mt-1 text-[10px] text-ink-muted">Extra allowed</p>
             </div>
           </div>
 

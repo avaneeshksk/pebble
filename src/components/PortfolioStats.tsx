@@ -82,7 +82,7 @@ export function PortfolioStats({
       >
         <div className="flex w-full items-center justify-between gap-1.5">
           <span className="text-[10px] font-bold uppercase tracking-wide text-ink-muted">
-            Capital Pool
+            Cash Flow
           </span>
           <span
             className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-surface-muted/80 text-ink-muted transition group-hover:bg-jade-soft group-hover:text-jade"

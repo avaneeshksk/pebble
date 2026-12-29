@@ -29,7 +29,7 @@ import {
   PaymentEntry,
   UserPreferences,
 } from './types';
-import { sanitizeCapitalPoolData } from './lib/capitalMath';
+import { getCashFlowEndDate, sanitizeCapitalPoolData } from './lib/capitalMath';
 import {
   addDays,
   formatDisplayDate,
@@ -646,6 +646,11 @@ export function App() {
 
   const summary = useMemo(
     () => computePortfolioSummary(loansWithMetrics, todayISO),
+    [loansWithMetrics, todayISO],
+  );
+
+  const cashFlowEndDate = useMemo(
+    () => getCashFlowEndDate(loansWithMetrics, todayISO),
     [loansWithMetrics, todayISO],
   );
 
@@ -1291,10 +1296,10 @@ export function App() {
                 </button>
                 <div className="min-w-0 leading-tight">
                   <h1 className="truncate text-sm font-extrabold tracking-tight text-ink sm:text-base">
-                    Capital Pool
+                    Cash Flow
                   </h1>
-                  <p className="truncate text-[10px] text-ink-muted">
-                    Capital, pool forecast &amp; P&amp;L
+                  <p className="truncate text-[10px] text-ink-muted tabular-nums">
+                    Till {formatDisplayDate(cashFlowEndDate, { omitYear: true })}
                   </p>
                 </div>
               </div>

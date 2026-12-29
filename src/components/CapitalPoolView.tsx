@@ -469,17 +469,12 @@ export function CapitalPoolView({
             </div>
 
             <div className="flex shrink-0 items-center gap-2 tabular-nums">
-              <div className="text-right">
-                <div
-                  className={`text-lg font-extrabold tracking-tight ${
-                    analytics.availableCash < 0 ? 'text-rose-accent' : 'text-ink'
-                  }`}
-                >
-                  {formatCurrency(analytics.availableCash, currencySymbol)}
-                </div>
-                <div className="text-[9px] font-medium text-ink-muted">
-                  Till {formatDisplayDate(analytics.lastActiveLoanEndDate, { omitYear: true })}
-                </div>
+              <div
+                className={`text-lg font-extrabold tracking-tight ${
+                  analytics.availableCash < 0 ? 'text-rose-accent' : 'text-ink'
+                }`}
+              >
+                {formatCurrency(analytics.availableCash, currencySymbol)}
               </div>
               <ChevronDown
                 className={`h-4 w-4 text-ink-muted transition-transform duration-200 ${
@@ -797,14 +792,9 @@ export function CapitalPoolView({
       {/* BLOCK 2: P&L (Defined-loan totals + Monthly cards across full timeline) */}
       <section className="overflow-hidden rounded-2xl border border-border-subtle bg-surface shadow-[0_1px_2px_rgba(20,32,27,0.04)]">
         <div className="flex items-center justify-between border-b border-border-subtle bg-canvas/40 px-3.5 py-2">
-          <div className="flex items-center gap-1.5">
-            <h2 className="text-[11px] font-bold uppercase tracking-wide text-ink-muted">
-              P&amp;L · Defined Loans
-            </h2>
-            <span className="text-[9px] font-medium text-ink-muted">
-              Till {formatDisplayDate(analytics.lastActiveLoanEndDate, { omitYear: true })}
-            </span>
-          </div>
+          <h2 className="text-[11px] font-bold uppercase tracking-wide text-ink-muted">
+            P&amp;L
+          </h2>
           <button
             type="button"
             onClick={() => setExpenseModalOpen(true)}
@@ -814,7 +804,7 @@ export function CapitalPoolView({
           </button>
         </div>
 
-        {/* Overall Defined-Loan 2x2 Hero Grid */}
+        {/* Overall P&L 2x2 Hero Grid */}
         <div className="grid grid-cols-2 gap-2 border-b border-border-subtle p-3 tabular-nums">
           <div className="rounded-xl border border-border-subtle/70 bg-canvas/55 px-3 py-2.5">
             <div className="text-[9px] font-bold uppercase tracking-wide text-ink-muted">
@@ -837,7 +827,7 @@ export function CapitalPoolView({
               {formatCurrency(analytics.totalExpectedGrossProfit, currencySymbol)}
             </div>
             <div className="text-[10px] text-ink-muted">
-              Total interest (defined loans)
+              Total interest
             </div>
           </div>
 

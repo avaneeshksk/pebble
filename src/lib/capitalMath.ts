@@ -316,6 +316,18 @@ function formatShortDayMonth(iso: string): string {
   return new Intl.DateTimeFormat('en-IN', { day: '2-digit', month: 'short' }).format(d);
 }
 
+/** Returns the end date of the furthest active loan (clamped to +24 months), or todayISO if none. */
+export function getCashFlowEndDate(items: LoanWithMetrics[], todayISO: string): string {
+  let end = todayISO;
+  for (const { loan, metrics } of items) {
+    if (loan.status === 'active' && !metrics.isCompletedByPayment) {
+      if (metrics.effectiveEndDate > end) end = metrics.effectiveEndDate;
+    }
+  }
+  const hardMax = addMonthsClamped(todayISO, 24);
+  return end > hardMax ? hardMax : end;
+}
+
 export function computeCapitalPoolAnalytics(
   items: LoanWithMetrics[],
   capital: CapitalPoolData,
@@ -377,16 +389,7 @@ export function computeCapitalPoolAnalytics(
   }
   const avgLendingMonthlyRate = activeLentTotal > 0 ? activeLendingRateNum / activeLentTotal : 0;
 
-  // Determine timeline end: end of the calendar month in which the last active loan ends
-  // (or today's month if there are no active loans).
-  let lastActiveLoanEndDate = todayISO;
-  for (const { metrics } of activeLoans) {
-    if (metrics.effectiveEndDate > lastActiveLoanEndDate) {
-      lastActiveLoanEndDate = metrics.effectiveEndDate;
-    }
-  }
-  const hardMax = addMonthsClamped(todayISO, 24);
-  if (lastActiveLoanEndDate > hardMax) lastActiveLoanEndDate = hardMax;
+  const lastActiveLoanEndDate = getCashFlowEndDate(items, todayISO);
 
   const endMonth = lastActiveLoanEndDate.slice(0, 7);
   const maxForecastDate = `${endMonth}-${String(

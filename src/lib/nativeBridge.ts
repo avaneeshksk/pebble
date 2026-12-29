@@ -1,4 +1,4 @@
-import { Loan, UserPreferences } from '../types';
+import { CapitalPoolData, Loan, UserPreferences } from '../types';
 
 export interface NativeSmsItem {
   rawMessage: string;
@@ -59,6 +59,7 @@ export interface PebbleNativeInterface {
   onWebReady?: () => void;
   getCachedLoansJson?: () => string;
   getCachedPrefsJson?: () => string;
+  getCachedCapitalJson?: () => string;
   refreshLoans?: () => void;
   getAppVersionJson?: () => string;
   downloadAndInstallUpdate?: (apkUrl: string) => void;
@@ -69,6 +70,7 @@ export interface PebbleNativeInterface {
   batchUpsertLoans: (loansJson: string) => void;
   deleteLoan: (loanId: string) => void;
   savePreferences: (prefsJson: string) => void;
+  saveCapitalPool?: (capitalJson: string) => void;
   signOut: () => void;
   openBatterySettings: () => void;
   openAppSettings: () => void;
@@ -80,6 +82,7 @@ declare global {
     __pebbleOnLoans?: (loansJson: string) => void;
     __pebbleOnLoansError?: (message: string) => void;
     __pebbleOnPrefs?: (prefsJson: string) => void;
+    __pebbleOnCapital?: (capitalJson: string) => void;
     __pebbleOnSyncState?: (stateJson: string) => void;
     __pebbleOnScanResult?: (itemsJson: string) => void;
     __pebbleOnScanError?: (message: string) => void;
@@ -88,6 +91,7 @@ declare global {
     __pebbleOnUpdateStatus?: (statusJson: string) => void;
     __pebblePendingLoans?: string | null;
     __pebblePendingPrefs?: string | null;
+    __pebblePendingCapital?: string | null;
     __pebblePendingLoansError?: string | null;
     __pebblePendingOpenSms?: boolean;
   }
@@ -151,4 +155,8 @@ export function nativeDeleteLoan(loanId: string): void {
 
 export function nativeSavePreferences(prefs: UserPreferences): void {
   window.PebbleNative?.savePreferences(JSON.stringify(prefs));
+}
+
+export function nativeSaveCapitalPool(data: CapitalPoolData): void {
+  window.PebbleNative?.saveCapitalPool?.(JSON.stringify(data));
 }

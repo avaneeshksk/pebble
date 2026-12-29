@@ -6,13 +6,21 @@ import {
   setDoc,
   writeBatch,
 } from 'firebase/firestore';
-import { Loan, UserPreferences } from '../types';
+import { CapitalPoolData, Loan, UserPreferences } from '../types';
+import { sanitizeCapitalPoolData } from './capitalMath';
 import { DEFAULT_CUTOFF_TIME } from './date';
 import { db } from './firebase';
 import { computeLoanMetrics, sanitizeLoanForFirestore } from './loanMath';
 
 const LOCAL_LOANS_KEY = 'pebble_loans_v2';
 const LOCAL_PREFS_KEY = 'pebble_prefs_v2';
+const LOCAL_CAPITAL_KEY = 'pebble_capital_v1';
+
+export const DEFAULT_CAPITAL_POOL: CapitalPoolData = {
+  sources: [],
+  expenses: [],
+  updatedAt: new Date().toISOString(),
+};
 
 export const DEFAULT_PREFERENCES: UserPreferences = {
   currencySymbol: '₹',
@@ -172,6 +180,60 @@ export async function saveCloudPreferences(
     updatedAt: new Date().toISOString(),
   };
   await setDoc(doc(db, 'users', userId, 'settings', 'preferences'), clean);
+}
+
+export function loadLocalCapitalPool(): CapitalPoolData {
+  try {
+    const raw = localStorage.getItem(LOCAL_CAPITAL_KEY);
+    if (raw) {
+      return sanitizeCapitalPoolData(JSON.parse(raw) as Partial<CapitalPoolData>);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return { sources: [], expenses: [], updatedAt: new Date().toISOString() };
+}
+
+export function saveLocalCapitalPool(data: CapitalPoolData): void {
+  try {
+    localStorage.setItem(LOCAL_CAPITAL_KEY, JSON.stringify(sanitizeCapitalPoolData(data)));
+  } catch {
+    // Ignore quota errors
+  }
+}
+
+export function subscribeUserCapitalPool(
+  userId: string,
+  onData: (data: CapitalPoolData) => void,
+  onError?: (err: Error) => void,
+): () => void {
+  if (!db) return () => undefined;
+  const capitalRef = doc(db, 'users', userId, 'settings', 'capital');
+  return onSnapshot(
+    capitalRef,
+    (snap) => {
+      if (snap.exists()) {
+        onData(sanitizeCapitalPoolData(snap.data() as Partial<CapitalPoolData>));
+      } else {
+        onData({ sources: [], expenses: [], updatedAt: new Date().toISOString() });
+      }
+    },
+    (error) => {
+      onError?.(error);
+    },
+  );
+}
+
+export async function saveCloudCapitalPool(
+  userId: string,
+  data: CapitalPoolData,
+): Promise<void> {
+  if (!db) throw new Error('Firestore is not initialized.');
+  const clean = sanitizeCapitalPoolData({
+    ...data,
+    updatedAt: new Date().toISOString(),
+  });
+  await setDoc(doc(db, 'users', userId, 'settings', 'capital'), clean);
 }
 
 export function exportLoansAsJSON(loans: Loan[], preferences: UserPreferences): void {

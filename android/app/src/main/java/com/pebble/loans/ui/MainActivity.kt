@@ -68,10 +68,12 @@ class MainActivity : AppCompatActivity() {
 
     private var loansListener: ListenerRegistration? = null
     private var prefsListener: ListenerRegistration? = null
+    private var capitalListener: ListenerRegistration? = null
     @Volatile private var cachedLoansJson: String = "[]"
     @Volatile private var hasLoadedLoans = false
     @Volatile private var lastLoansError: String? = null
     @Volatile private var cachedPrefsJson: String = ""
+    @Volatile private var cachedCapitalJson: String = ""
     @Volatile private var pageReady = false
     @Volatile private var pendingOpenSmsModal = false
     @Volatile private var pendingInstallApk: File? = null
@@ -238,6 +240,7 @@ class MainActivity : AppCompatActivity() {
             pushLoansErrorToWeb(err)
         }
         if (cachedPrefsJson.isNotBlank()) pushPrefsToWeb(cachedPrefsJson)
+        if (cachedCapitalJson.isNotBlank()) pushCapitalToWeb(cachedCapitalJson)
         pushSyncStateToWeb()
         if (pendingOpenSmsModal) {
             pendingOpenSmsModal = false
@@ -308,6 +311,15 @@ class MainActivity : AppCompatActivity() {
                 cachedPrefsJson = (toJsonValue(data) as JSONObject).toString()
                 if (pageReady) pushPrefsToWeb(cachedPrefsJson)
             }
+
+        capitalListener = db.collection("users").document(uid)
+            .collection("settings").document("capital")
+            .addSnapshotListener { snap, error ->
+                if (error != null || snap == null || !snap.exists()) return@addSnapshotListener
+                val data = snap.data ?: return@addSnapshotListener
+                cachedCapitalJson = (toJsonValue(data) as JSONObject).toString()
+                if (pageReady) pushCapitalToWeb(cachedCapitalJson)
+            }
     }
 
     private fun stopFirestoreListeners() {
@@ -315,6 +327,8 @@ class MainActivity : AppCompatActivity() {
         loansListener = null
         prefsListener?.remove()
         prefsListener = null
+        capitalListener?.remove()
+        capitalListener = null
     }
 
     private fun pushLoansToWeb(json: String) {
@@ -335,6 +349,13 @@ class MainActivity : AppCompatActivity() {
         val escaped = JSONObject.quote(json)
         runOnUiThread {
             webView.evaluateJavascript("window.__pebbleOnPrefs && window.__pebbleOnPrefs($escaped);", null)
+        }
+    }
+
+    private fun pushCapitalToWeb(json: String) {
+        val escaped = JSONObject.quote(json)
+        runOnUiThread {
+            webView.evaluateJavascript("window.__pebbleOnCapital && window.__pebbleOnCapital($escaped);", null)
         }
     }
 
@@ -558,6 +579,9 @@ class MainActivity : AppCompatActivity() {
 
         @JavascriptInterface
         fun getCachedPrefsJson(): String = cachedPrefsJson
+
+        @JavascriptInterface
+        fun getCachedCapitalJson(): String = cachedCapitalJson
 
         @JavascriptInterface
         fun onWebReady() {
@@ -854,6 +878,56 @@ class MainActivity : AppCompatActivity() {
                         .await()
                 } catch (e: Exception) {
                     pushToastToWeb("Could not save settings. Please try again.")
+                }
+            }
+        }
+
+        private fun jsonValueToFirestore(value: Any?): Any? = when (value) {
+            null, JSONObject.NULL -> null
+            is JSONObject -> {
+                val map = mutableMapOf<String, Any?>()
+                val keys = value.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    map[k] = jsonValueToFirestore(value.opt(k))
+                }
+                map
+            }
+            is JSONArray -> {
+                val list = mutableListOf<Any?>()
+                for (i in 0 until value.length()) {
+                    list.add(jsonValueToFirestore(value.opt(i)))
+                }
+                list
+            }
+            else -> value
+        }
+
+        @JavascriptInterface
+        fun saveCapitalPool(capitalJson: String) {
+            val uid = auth.currentUser?.uid ?: return
+            lifecycleScope.launch(Dispatchers.IO) {
+                try {
+                    val obj = JSONObject(capitalJson)
+                    val sourcesArr = obj.optJSONArray("sources") ?: JSONArray()
+                    val expensesArr = obj.optJSONArray("expenses") ?: JSONArray()
+                    val nowIso = Instant.now().toString()
+                    val data = mapOf<String, Any>(
+                        "sources" to (jsonValueToFirestore(sourcesArr) as List<*>),
+                        "expenses" to (jsonValueToFirestore(expensesArr) as List<*>),
+                        "updatedAt" to nowIso,
+                    )
+                    db.collection("users").document(uid)
+                        .collection("settings").document("capital")
+                        .set(data)
+                        .await()
+                    cachedCapitalJson = JSONObject().apply {
+                        put("sources", sourcesArr)
+                        put("expenses", expensesArr)
+                        put("updatedAt", nowIso)
+                    }.toString()
+                } catch (e: Exception) {
+                    pushToastToWeb("Could not save Capital Pool. Please try again.")
                 }
             }
         }

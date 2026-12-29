@@ -226,6 +226,17 @@ service cloud.firestore {
         isValidOptionalPreferencesCutoffTime(data);
     }
 
+    function isValidCapital(data) {
+      let requiredFields = ['sources', 'expenses', 'updatedAt'];
+      return hasRequiredFields(data, requiredFields) &&
+        hasOnlyAllowedFields(data, requiredFields) &&
+        isValidList(data.sources, 200) &&
+        (data.sources.size() == 0 || data.sources[0] is map) &&
+        isValidList(data.expenses, 1000) &&
+        (data.expenses.size() == 0 || data.expenses[0] is map) &&
+        isValidString(data.updatedAt, 1, 40);
+    }
+
     // ===============================================================
     // Collection Rules
     // ===============================================================
@@ -241,16 +252,18 @@ service cloud.firestore {
       allow delete: if isOwner(userId);
     }
 
-    // Private per-user settings (only the 'preferences' doc is permitted)
+    // Private per-user settings ('preferences' and single-doc 'capital' pool tracker)
     match /users/{userId}/settings/{settingId} {
-      allow read: if isOwner(userId) && settingId == 'preferences';
-      allow create: if isOwner(userId) &&
-        settingId == 'preferences' &&
-        isValidPreferences(request.resource.data);
-      allow update: if isOwner(userId) &&
-        settingId == 'preferences' &&
-        isValidPreferences(request.resource.data);
-      allow delete: if isOwner(userId) && settingId == 'preferences';
+      allow read: if isOwner(userId) && (settingId == 'preferences' || settingId == 'capital');
+      allow create: if isOwner(userId) && (
+        (settingId == 'preferences' && isValidPreferences(request.resource.data)) ||
+        (settingId == 'capital' && isValidCapital(request.resource.data))
+      );
+      allow update: if isOwner(userId) && (
+        (settingId == 'preferences' && isValidPreferences(request.resource.data)) ||
+        (settingId == 'capital' && isValidCapital(request.resource.data))
+      );
+      allow delete: if isOwner(userId) && (settingId == 'preferences' || settingId == 'capital');
     }
 
     // Default deny all other paths

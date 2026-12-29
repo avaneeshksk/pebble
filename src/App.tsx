@@ -17,12 +17,15 @@ import {
   X,
 } from 'lucide-react';
 import {
+  AppView,
+  CapitalPoolData,
   Loan,
   LoanWithMetrics,
   ParsedSmsCandidate,
   PaymentEntry,
   UserPreferences,
 } from './types';
+import { sanitizeCapitalPoolData } from './lib/capitalMath';
 import { getEffectiveTodayISO } from './lib/date';
 import { auth, isFirebaseConfigured } from './lib/firebase';
 import {
@@ -43,6 +46,7 @@ import {
   isAndroidNativeApp,
   nativeBatchUpsertLoans,
   nativeDeleteLoan,
+  nativeSaveCapitalPool,
   nativeSavePreferences,
   nativeUpsertLoan,
 } from './lib/nativeBridge';
@@ -50,16 +54,22 @@ import { detectExtraPayments, mergeKeywords } from './lib/smsParser';
 import {
   batchUpsertCloudLoans,
   deleteCloudLoan,
+  loadLocalCapitalPool,
   loadLocalLoans,
   loadLocalPreferences,
+  saveCloudCapitalPool,
   saveCloudPreferences,
+  saveLocalCapitalPool,
   saveLocalLoans,
   saveLocalPreferences,
+  subscribeUserCapitalPool,
   subscribeUserLoans,
   subscribeUserPreferences,
   upsertCloudLoan,
 } from './lib/storage';
 import { PortfolioStats } from './components/PortfolioStats';
+import { TodayCollectionView } from './components/TodayCollectionView';
+import { CapitalPoolView } from './components/CapitalPoolView';
 import { LoanCard } from './components/LoanCard';
 import { LoanFormModal, LoanFormPrefill } from './components/LoanFormModal';
 import { SmsImportModal } from './components/SmsImportModal';
@@ -138,6 +148,26 @@ export function App() {
   const [loansLoaded, setLoansLoaded] = useState<boolean>(() => initialNativeLoans.loaded);
   const [loadTimedOut, setLoadTimedOut] = useState(false);
   const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [activeView, setActiveView] = useState<AppView>('home');
+  const [capitalPool, setCapitalPool] = useState<CapitalPoolData>(() => loadLocalCapitalPool());
+
+  const navigateToView = useCallback((nextView: AppView) => {
+    setActiveView(nextView);
+    if (nextView === 'home') {
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    } else {
+      window.history.pushState({ pebbleView: nextView }, '');
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    }
+  }, []);
+
+  useEffect(() => {
+    const onPopState = () => {
+      setActiveView('home');
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [filterTab, setFilterTab] = useState<FilterTab>('active');
@@ -220,6 +250,16 @@ export function App() {
       }
     };
 
+    const applyCapitalJson = (capitalJson: string) => {
+      try {
+        const parsed = sanitizeCapitalPoolData(JSON.parse(capitalJson) as Partial<CapitalPoolData>);
+        setCapitalPool(parsed);
+        saveLocalCapitalPool(parsed);
+      } catch {
+        // ignore
+      }
+    };
+
     window.__pebbleOnLoans = applyLoansJson;
 
     window.__pebbleOnLoansError = (message: string) => {
@@ -229,6 +269,7 @@ export function App() {
     };
 
     window.__pebbleOnPrefs = applyPrefsJson;
+    window.__pebbleOnCapital = applyCapitalJson;
 
     window.__pebbleOpenSmsModal = () => {
       setSmsModalState({ open: true, initialText: '', forcedLoanId: null });
@@ -260,6 +301,19 @@ export function App() {
       try {
         const nativePrefs = window.PebbleNative?.getCachedPrefsJson?.();
         if (nativePrefs) applyPrefsJson(nativePrefs);
+      } catch {
+        // ignore on older APKs
+      }
+    }
+
+    const pendingCapital = window.__pebblePendingCapital;
+    window.__pebblePendingCapital = null;
+    if (pendingCapital) {
+      applyCapitalJson(pendingCapital);
+    } else {
+      try {
+        const nativeCapital = window.PebbleNative?.getCachedCapitalJson?.();
+        if (nativeCapital) applyCapitalJson(nativeCapital);
       } catch {
         // ignore on older APKs
       }
@@ -303,6 +357,7 @@ export function App() {
       delete window.__pebbleOnLoans;
       delete window.__pebbleOnLoansError;
       delete window.__pebbleOnPrefs;
+      delete window.__pebbleOnCapital;
       delete window.__pebbleOpenSmsModal;
       delete window.__pebbleOnToast;
       delete window.__pebbleOnUpdateStatus;
@@ -443,9 +498,14 @@ export function App() {
     const unsubPrefs = subscribeUserPreferences(user.uid, (cloudPrefs) => {
       setPreferences(cloudPrefs);
     });
+    const unsubCapital = subscribeUserCapitalPool(user.uid, (cloudCapital) => {
+      setCapitalPool(cloudCapital);
+      saveLocalCapitalPool(cloudCapital);
+    });
     return () => {
       unsubLoans();
       unsubPrefs();
+      unsubCapital();
     };
   }, [isNative, user, notify]);
 
@@ -480,6 +540,33 @@ export function App() {
       window.location.reload();
     }
   }, [isNative]);
+
+  const persistCapitalPool = useCallback(
+    async (nextCapital: CapitalPoolData) => {
+      const clean = sanitizeCapitalPoolData({
+        ...nextCapital,
+        updatedAt: new Date().toISOString(),
+      });
+      setCapitalPool(clean);
+      saveLocalCapitalPool(clean);
+
+      if (isNative) {
+        nativeSaveCapitalPool(clean);
+      } else if (user && isFirebaseConfigured) {
+        try {
+          await saveCloudCapitalPool(user.uid, clean);
+        } catch (err) {
+          notify(
+            err instanceof Error
+              ? `Could not save Capital Pool: ${err.message}`
+              : 'Could not save Capital Pool.',
+            'error',
+          );
+        }
+      }
+    },
+    [isNative, user, notify],
+  );
 
   const persistLoan = useCallback(
     async (nextLoan: Loan) => {
@@ -1126,9 +1213,41 @@ export function App() {
           </div>
         )}
 
+        {activeView === 'today' ? (
+          <TodayCollectionView
+            items={loansWithMetrics}
+            todayISO={todayISO}
+            currencySymbol={preferences.currencySymbol}
+            onBack={() => navigateToView('home')}
+            onQuickMarkPaid={handleQuickMarkPaid}
+            onOpenPaymentModal={(loan, date) =>
+              setPaymentModalState({ loanId: loan.id, date })
+            }
+            onOpenLoan={(loanId) => {
+              setFilterTab('all');
+              setExpandedId(loanId);
+              navigateToView('home');
+            }}
+          />
+        ) : activeView === 'capital' ? (
+          <CapitalPoolView
+            items={loansWithMetrics}
+            capital={capitalPool}
+            todayISO={todayISO}
+            currencySymbol={preferences.currencySymbol}
+            onBack={() => navigateToView('home')}
+            onUpdateCapital={(next) => void persistCapitalPool(next)}
+          />
+        ) : (
+          <>
         {/* Two compact half-sized KPI cards */}
         {loans.length > 0 && (
-          <PortfolioStats summary={summary} currencySymbol={preferences.currencySymbol} />
+          <PortfolioStats
+            summary={summary}
+            currencySymbol={preferences.currencySymbol}
+            onOpenToday={() => navigateToView('today')}
+            onOpenCapital={() => navigateToView('capital')}
+          />
         )}
 
         {/* Extra Payment -> New Loan Prompt Banner */}
@@ -1370,6 +1489,8 @@ export function App() {
               />
             ))}
           </div>
+        )}
+          </>
         )}
       </main>
 

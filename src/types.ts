@@ -230,3 +230,48 @@ export interface ParsedSmsCandidate {
   duplicateReason: string;
   selected: boolean;
 }
+
+export type AppView = 'home' | 'today' | 'capital';
+
+export interface CapitalRepayment {
+  id: string;
+  /** YYYY-MM-DD */
+  date: string;
+  amount: number;
+  note: string;
+}
+
+export interface CapitalSource {
+  id: string;
+  name: string;
+  /** Original principal raised */
+  amount: number;
+  /** YYYY-MM-DD when raised */
+  dateRaised: string;
+  /** Flat monthly interest rate %, e.g. 2, 1.5, 1, 0 */
+  monthlyRate: number;
+  /** Optional YYYY-MM-DD maturity / repayment date ('' if open-ended) */
+  dueDate: string;
+  repayments: CapitalRepayment[];
+  notes: string;
+  createdAt: string;
+}
+
+export type CapitalExpenseCategory = 'interest' | 'ops' | 'other';
+
+export interface CapitalExpense {
+  id: string;
+  /** YYYY-MM-DD */
+  date: string;
+  amount: number;
+  category: CapitalExpenseCategory;
+  sourceId: string;
+  note: string;
+  createdAt: string;
+}
+
+export interface CapitalPoolData {
+  sources: CapitalSource[];
+  expenses: CapitalExpense[];
+  updatedAt: string;
+}

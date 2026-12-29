@@ -1,0 +1,1491 @@
+import { FormEvent, useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowLeft,
+  CalendarClock,
+  ChevronDown,
+  ChevronRight,
+  Edit3,
+  Plus,
+  Trash2,
+  TrendingUp,
+  Wallet,
+  X,
+} from 'lucide-react';
+import {
+  CapitalExpense,
+  CapitalExpenseCategory,
+  CapitalPoolData,
+  CapitalSource,
+  LoanWithMetrics,
+} from '../types';
+import {
+  computeCapitalPoolAnalytics,
+  getSourceRepaidAmount,
+} from '../lib/capitalMath';
+import { formatDisplayDate, formatWeekday } from '../lib/date';
+import { formatCurrency, formatPercent, generateId } from '../lib/loanMath';
+
+interface CapitalPoolViewProps {
+  items: LoanWithMetrics[];
+  capital: CapitalPoolData;
+  todayISO: string;
+  currencySymbol: string;
+  onBack: () => void;
+  onUpdateCapital: (next: CapitalPoolData) => void;
+}
+
+type CapitalTab = 'forecast' | 'pnl' | 'sources' | 'expenses';
+
+const RATE_PRESETS = [0, 1, 1.5, 2, 2.5, 3];
+
+function formatCompactPlan(amount: number, symbol: string): string {
+  if (amount >= 1000 && amount % 1000 === 0) {
+    return `${symbol}${amount / 1000}k`;
+  }
+  return formatCurrency(amount, symbol);
+}
+
+export function CapitalPoolView({
+  items,
+  capital,
+  todayISO,
+  currencySymbol,
+  onBack,
+  onUpdateCapital,
+}: CapitalPoolViewProps) {
+  const [tab, setTab] = useState<CapitalTab>('forecast');
+  const [expandedMonth, setExpandedMonth] = useState<string | null>(null);
+  const [expandedWeek, setExpandedWeek] = useState<string | null>(null);
+  const [expandedPnLMonth, setExpandedPnLMonth] = useState<string | null>(null);
+
+  const [sourceModalOpen, setSourceModalOpen] = useState(false);
+  const [editingSource, setEditingSource] = useState<CapitalSource | null>(null);
+  const [repaySource, setRepaySource] = useState<CapitalSource | null>(null);
+  const [expenseModalOpen, setExpenseModalOpen] = useState(false);
+  const [confirmDeleteSourceId, setConfirmDeleteSourceId] = useState<string | null>(null);
+
+  const analytics = useMemo(
+    () => computeCapitalPoolAnalytics(items, capital, todayISO),
+    [items, capital, todayISO],
+  );
+
+  // Default first forecast month open
+  const activeExpandedMonth =
+    expandedMonth ?? analytics.forecastMonths[0]?.month ?? null;
+
+  function handleSaveSource(source: CapitalSource) {
+    const exists = capital.sources.some((s) => s.id === source.id);
+    const nextSources = exists
+      ? capital.sources.map((s) => (s.id === source.id ? source : s))
+      : [source, ...capital.sources];
+    onUpdateCapital({
+      ...capital,
+      sources: nextSources,
+      updatedAt: new Date().toISOString(),
+    });
+    setSourceModalOpen(false);
+    setEditingSource(null);
+  }
+
+  function handleDeleteSource(sourceId: string) {
+    onUpdateCapital({
+      ...capital,
+      sources: capital.sources.filter((s) => s.id !== sourceId),
+      updatedAt: new Date().toISOString(),
+    });
+    setConfirmDeleteSourceId(null);
+  }
+
+  function handleAddRepayment(sourceId: string, date: string, amount: number, note: string) {
+    const nextSources = capital.sources.map((s) =>
+      s.id === sourceId
+        ? {
+            ...s,
+            repayments: [
+              ...s.repayments,
+              { id: generateId('rep'), date, amount, note },
+            ].sort((a, b) => b.date.localeCompare(a.date)),
+          }
+        : s,
+    );
+    onUpdateCapital({
+      ...capital,
+      sources: nextSources,
+      updatedAt: new Date().toISOString(),
+    });
+    setRepaySource(null);
+  }
+
+  function handleDeleteRepayment(sourceId: string, repaymentId: string) {
+    const nextSources = capital.sources.map((s) =>
+      s.id === sourceId
+        ? { ...s, repayments: s.repayments.filter((r) => r.id !== repaymentId) }
+        : s,
+    );
+    onUpdateCapital({
+      ...capital,
+      sources: nextSources,
+      updatedAt: new Date().toISOString(),
+    });
+  }
+
+  function handleAddExpense(expense: CapitalExpense) {
+    onUpdateCapital({
+      ...capital,
+      expenses: [expense, ...capital.expenses].sort((a, b) => b.date.localeCompare(a.date)),
+      updatedAt: new Date().toISOString(),
+    });
+    setExpenseModalOpen(false);
+  }
+
+  function handleDeleteExpense(expenseId: string) {
+    onUpdateCapital({
+      ...capital,
+      expenses: capital.expenses.filter((e) => e.id !== expenseId),
+      updatedAt: new Date().toISOString(),
+    });
+  }
+
+  const spreadPct = analytics.avgLendingMonthlyRate - analytics.avgBorrowingMonthlyRate;
+
+  return (
+    <div className="space-y-3.5 pb-12">
+      {/* Header */}
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={onBack}
+            className="inline-flex h-8 w-8 items-center justify-center rounded-xl border border-border-subtle bg-surface text-ink-secondary transition hover:border-border-strong hover:text-ink"
+            aria-label="Back to home"
+          >
+            <ArrowLeft className="h-4 w-4" />
+          </button>
+          <div>
+            <h1 className="text-base font-extrabold tracking-tight text-ink">Capital Pool</h1>
+            <p className="text-[11px] text-ink-muted">
+              Funding, monthly P&L &amp; pool forecast
+            </p>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => {
+            setEditingSource(null);
+            setSourceModalOpen(true);
+          }}
+          className="inline-flex h-8 items-center gap-1 rounded-xl bg-jade px-2.5 text-[11px] font-semibold text-white hover:bg-jade-hover active:scale-[0.98]"
+        >
+          <Plus className="h-3.5 w-3.5" /> Capital
+        </button>
+      </div>
+
+      {/* Hero Summary */}
+      <section className="overflow-hidden rounded-2xl border border-border-subtle bg-surface shadow-[0_1px_2px_rgba(20,32,27,0.04)]">
+        <div className="p-3.5">
+          <div className="flex flex-wrap items-start justify-between gap-2 tabular-nums">
+            <div>
+              <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wide text-ink-muted">
+                <Wallet className="h-3 w-3 text-jade" />
+                Available Cash (Ready to Lend)
+              </div>
+              <div
+                className={`mt-1 text-2xl font-extrabold tracking-tight ${
+                  analytics.availableCash < 0 ? 'text-rose-accent' : 'text-ink'
+                }`}
+              >
+                {formatCurrency(analytics.availableCash, currencySymbol)}
+              </div>
+              {capital.sources.length === 0 ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingSource(null);
+                    setSourceModalOpen(true);
+                  }}
+                  className="mt-1 text-[11px] font-semibold text-jade hover:underline"
+                >
+                  + Add where you raised capital from to see exact cash in hand
+                </button>
+              ) : analytics.planCapacities.length > 0 ? (
+                <div className="mt-1.5 flex flex-wrap items-center gap-1 text-[10px] text-ink-secondary">
+                  <span className="font-medium text-ink-muted">Can fund:</span>
+                  {analytics.planCapacities.slice(0, 3).map((p) => (
+                    <span
+                      key={p.amount}
+                      className="rounded-full bg-jade-soft px-1.5 py-px font-semibold text-jade"
+                    >
+                      {p.count}× {formatCompactPlan(p.amount, currencySymbol)}
+                    </span>
+                  ))}
+                </div>
+              ) : (
+                <div className="mt-1 text-[10px] text-ink-muted">
+                  {analytics.availableCash < 0
+                    ? 'Lent exceeds recorded capital + collections.'
+                    : 'Below minimum ₹10k loan plan.'}
+                </div>
+              )}
+            </div>
+
+            <div className="text-right text-[11px]">
+              <div className="text-[10px] font-bold uppercase tracking-wide text-ink-muted">
+                Net Earnings
+              </div>
+              <div
+                className={`mt-0.5 text-lg font-extrabold ${
+                  analytics.netProfitToDate >= 0 ? 'text-jade' : 'text-rose-accent'
+                }`}
+              >
+                {analytics.netProfitToDate >= 0 ? '+' : ''}
+                {formatCurrency(analytics.netProfitToDate, currencySymbol)}
+              </div>
+              <div className="text-[10px] text-ink-muted">
+                Spread:{' '}
+                <strong className={spreadPct >= 0 ? 'text-jade' : 'text-rose-accent'}>
+                  {formatPercent(analytics.avgLendingMonthlyRate)}
+                </strong>{' '}
+                vs {formatPercent(analytics.avgBorrowingMonthlyRate)}/mo
+              </div>
+            </div>
+          </div>
+
+          <div className="mt-3 grid grid-cols-2 gap-2 border-t border-border-subtle pt-3 text-[11px] tabular-nums sm:grid-cols-4">
+            <div className="rounded-xl bg-canvas px-2.5 py-2">
+              <div className="text-[9px] font-bold uppercase text-ink-muted">Capital Raised</div>
+              <div className="mt-0.5 font-bold text-ink">
+                {formatCurrency(analytics.activeRaised, currencySymbol)}
+              </div>
+              {analytics.totalRepaid > 0 && (
+                <div className="text-[9px] text-ink-muted">
+                  Repaid {formatCurrency(analytics.totalRepaid, currencySymbol)}
+                </div>
+              )}
+              {analytics.monthlyInterestObligation > 0 && (
+                <div className="text-[9px] text-rose-accent">
+                  {formatCurrency(analytics.monthlyInterestObligation, currencySymbol)}/mo int
+                </div>
+              )}
+            </div>
+
+            <div className="rounded-xl bg-canvas px-2.5 py-2">
+              <div className="text-[9px] font-bold uppercase text-ink-muted">Total Lent</div>
+              <div className="mt-0.5 font-bold text-ink">
+                {formatCurrency(analytics.totalLent, currencySymbol)}
+              </div>
+              <div className="text-[9px] text-ink-muted">
+                Out: {formatCurrency(analytics.totalPrincipalOutstanding, currencySymbol)} P
+              </div>
+              {analytics.activeRaised > 0 && (
+                <div className="text-[9px] text-ink-secondary">
+                  {Math.round(analytics.capitalUtilizationPct)}% deployed
+                </div>
+              )}
+            </div>
+
+            <div className="rounded-xl bg-canvas px-2.5 py-2">
+              <div className="text-[9px] font-bold uppercase text-ink-muted">Collected</div>
+              <div className="mt-0.5 font-bold text-ink">
+                {formatCurrency(analytics.totalCollected, currencySymbol)}
+              </div>
+              <div className="text-[9px] text-ink-muted">
+                P {formatCurrency(analytics.totalPrincipalCollected, currencySymbol)}
+              </div>
+              <div className="text-[9px] font-semibold text-jade">
+                I {formatCurrency(analytics.totalInterestCollected, currencySymbol)}
+              </div>
+            </div>
+
+            <div className="rounded-xl bg-canvas px-2.5 py-2">
+              <div className="text-[9px] font-bold uppercase text-ink-muted">
+                Expenses &amp; Waived
+              </div>
+              <div className="mt-0.5 font-bold text-rose-accent">
+                {formatCurrency(analytics.totalExpensesToDate + analytics.totalWaived, currencySymbol)}
+              </div>
+              <div className="text-[9px] text-ink-muted">
+                Int {formatCurrency(analytics.totalInterestExpenseToDate, currencySymbol)}
+                {analytics.totalManualExpensesToDate > 0
+                  ? ` · Ops ${formatCurrency(analytics.totalManualExpensesToDate, currencySymbol)}`
+                  : ''}
+              </div>
+              {analytics.totalWaived > 0 && (
+                <div className="text-[9px] text-amber-accent">
+                  Waived {formatCurrency(analytics.totalWaived, currencySymbol)}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* Upcoming Maturities / Next Interest Payment Reminders */}
+        {(analytics.upcomingMaturities.length > 0 || analytics.upcomingInterest.length > 0) && (
+          <div className="flex flex-wrap gap-1.5 border-t border-border-subtle bg-canvas/50 px-3.5 py-2 text-[10px] tabular-nums">
+            {analytics.upcomingMaturities.slice(0, 3).map((m) => (
+              <span
+                key={`mat-${m.sourceId}`}
+                className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-semibold ${
+                  m.daysAway <= 15
+                    ? 'bg-rose-soft text-rose-accent'
+                    : 'bg-amber-soft text-amber-accent'
+                }`}
+              >
+                <AlertTriangle className="h-3 w-3" />
+                Repay {m.sourceName}: {formatCurrency(m.amount, currencySymbol)} ·{' '}
+                {m.daysAway < 0
+                  ? `${Math.abs(m.daysAway)}d overdue`
+                  : m.daysAway === 0
+                    ? 'Due today'
+                    : `${formatDisplayDate(m.date, { omitYear: true })} (${m.daysAway}d)`}
+              </span>
+            ))}
+            {analytics.upcomingInterest.slice(0, 3).map((it) => (
+              <span
+                key={`int-${it.sourceId}`}
+                className="inline-flex items-center gap-1 rounded-full bg-surface px-2 py-0.5 font-medium text-ink-secondary border border-border-subtle"
+              >
+                <CalendarClock className="h-3 w-3 text-ink-muted" />
+                {it.sourceName} int: {formatCurrency(it.amount, currencySymbol)} on{' '}
+                {formatDisplayDate(it.date, { omitYear: true })}
+              </span>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* Tabs */}
+      <div className="flex items-center gap-1 overflow-x-auto pb-0.5 soft-scroll">
+        {(
+          [
+            ['forecast', 'Forecast'],
+            ['pnl', 'Monthly P&L'],
+            ['sources', `Capital (${capital.sources.length})`],
+            ['expenses', `Expenses (${capital.expenses.length})`],
+          ] as Array<[CapitalTab, string]>
+        ).map(([key, label]) => (
+          <button
+            key={key}
+            type="button"
+            onClick={() => setTab(key)}
+            className={`shrink-0 rounded-lg px-3 py-1.5 text-[11px] font-semibold transition ${
+              tab === key
+                ? 'bg-ink text-white'
+                : 'border border-border-subtle bg-surface text-ink-secondary hover:text-ink'
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {/* TAB 1: Forecast (Month -> Week -> Day) */}
+      {tab === 'forecast' && (
+        <section className="space-y-2">
+          <div className="flex items-center justify-between px-0.5">
+            <h2 className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-ink-muted">
+              <TrendingUp className="h-3.5 w-3.5 text-jade" />
+              Future Pool Predictions (Active Loans)
+            </h2>
+            <span className="text-[10px] text-ink-muted">Tap month → week → day</span>
+          </div>
+
+          {analytics.forecastMonths.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-border-strong bg-surface/80 px-5 py-10 text-center text-xs text-ink-muted">
+              No active future installments or scheduled interest payments to forecast yet.
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {analytics.forecastMonths.map((month) => {
+                const isMOpen = activeExpandedMonth === month.month;
+                return (
+                  <div
+                    key={month.month}
+                    className="overflow-hidden rounded-2xl border border-border-subtle bg-surface"
+                  >
+                    {/* Month Row */}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setExpandedMonth(isMOpen ? '' : month.month);
+                        setExpandedWeek(null);
+                      }}
+                      className="flex w-full items-center justify-between gap-2 px-3.5 py-3 text-left transition hover:bg-surface-muted/40"
+                    >
+                      <div className="flex min-w-0 items-center gap-2">
+                        {isMOpen ? (
+                          <ChevronDown className="h-4 w-4 shrink-0 text-ink-muted" />
+                        ) : (
+                          <ChevronRight className="h-4 w-4 shrink-0 text-ink-muted" />
+                        )}
+                        <div>
+                          <div className="flex items-center gap-1.5 text-sm font-bold text-ink">
+                            <span>{month.label}</span>
+                            {month.hasMaturity && (
+                              <span className="rounded-full bg-amber-soft px-1.5 py-px text-[9px] font-bold text-amber-accent">
+                                Maturity
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[10px] text-ink-muted tabular-nums">
+                            +{formatCurrency(month.expectedCollection, currencySymbol)} in
+                            {month.capitalInterestOut > 0 && (
+                              <span className="text-rose-accent">
+                                {' '}
+                                · −{formatCurrency(month.capitalInterestOut, currencySymbol)} int
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="text-right tabular-nums">
+                        <div
+                          className={`text-sm font-extrabold ${
+                            month.endingPool < 0 ? 'text-rose-accent' : 'text-ink'
+                          }`}
+                        >
+                          {formatCurrency(month.endingPool, currencySymbol)}
+                        </div>
+                        <div
+                          className={`text-[10px] font-semibold ${
+                            month.netChange >= 0 ? 'text-jade' : 'text-rose-accent'
+                          }`}
+                        >
+                          {month.netChange >= 0 ? '+' : ''}
+                          {formatCurrency(month.netChange, currencySymbol)} net
+                        </div>
+                      </div>
+                    </button>
+
+                    {/* Weeks inside Month */}
+                    {isMOpen && (
+                      <div className="divide-y divide-border-subtle border-t border-border-subtle bg-canvas/40">
+                        {month.weeks.map((wk) => {
+                          const isWOpen = expandedWeek === wk.key;
+                          return (
+                            <div key={wk.key}>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedWeek(isWOpen ? null : wk.key)
+                                }
+                                className="flex w-full items-center justify-between gap-2 px-4 py-2.5 text-left transition hover:bg-surface-muted/40"
+                              >
+                                <div className="flex min-w-0 items-center gap-2">
+                                  {isWOpen ? (
+                                    <ChevronDown className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
+                                  ) : (
+                                    <ChevronRight className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
+                                  )}
+                                  <div className="min-w-0">
+                                    <div className="flex items-center gap-1.5 text-xs font-semibold text-ink">
+                                      <span className="truncate">{wk.label}</span>
+                                      {wk.hasMaturity && (
+                                        <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-accent" />
+                                      )}
+                                    </div>
+                                    <div className="text-[10px] text-ink-muted tabular-nums">
+                                      +{formatCurrency(wk.expectedCollection, currencySymbol)} (P{' '}
+                                      {formatCurrency(wk.expectedPrincipal, currencySymbol)} · I{' '}
+                                      {formatCurrency(wk.expectedInterest, currencySymbol)})
+                                      {wk.capitalInterestOut > 0 && (
+                                        <span className="text-rose-accent">
+                                          {' '}
+                                          · −{formatCurrency(wk.capitalInterestOut, currencySymbol)}{' '}
+                                          int
+                                        </span>
+                                      )}
+                                    </div>
+                                  </div>
+                                </div>
+
+                                <div className="shrink-0 text-right tabular-nums">
+                                  <div className="text-xs font-bold text-ink">
+                                    {formatCurrency(wk.endingPool, currencySymbol)}
+                                  </div>
+                                  <div
+                                    className={`text-[9px] font-semibold ${
+                                      wk.netChange >= 0 ? 'text-jade' : 'text-rose-accent'
+                                    }`}
+                                  >
+                                    {wk.netChange >= 0 ? '+' : ''}
+                                    {formatCurrency(wk.netChange, currencySymbol)}
+                                  </div>
+                                </div>
+                              </button>
+
+                              {/* Days inside Week */}
+                              {isWOpen && (
+                                <ul className="divide-y divide-border-subtle/70 border-t border-border-subtle/70 bg-surface">
+                                  {wk.days.map((day) => (
+                                    <li
+                                      key={day.date}
+                                      className="flex items-start justify-between gap-2 px-5 py-2 text-[11px] tabular-nums"
+                                    >
+                                      <div className="min-w-0 flex-1">
+                                        <div className="flex flex-wrap items-center gap-1.5">
+                                          <span className="font-semibold text-ink">
+                                            {formatDisplayDate(day.date, { omitYear: true })}
+                                          </span>
+                                          <span className="text-[10px] text-ink-muted">
+                                            {day.date === todayISO
+                                              ? 'Today (remaining)'
+                                              : formatWeekday(day.date)}
+                                          </span>
+                                          {day.loanCount > 0 && (
+                                            <span className="rounded bg-jade-soft px-1 py-px text-[9px] font-semibold text-jade">
+                                              {day.loanCount} {day.loanCount === 1 ? 'loan' : 'loans'}
+                                            </span>
+                                          )}
+                                        </div>
+                                        {day.loanBreakdown.length > 0 && (
+                                          <div className="mt-0.5 truncate text-[10px] text-ink-muted">
+                                            {day.loanBreakdown
+                                              .slice(0, 4)
+                                              .map(
+                                                (b) =>
+                                                  `${b.borrowerName.split(' ')[0]} ${formatCurrency(b.amount, currencySymbol)}`,
+                                              )
+                                              .join(' · ')}
+                                            {day.loanBreakdown.length > 4 &&
+                                              ` +${day.loanBreakdown.length - 4} more`}
+                                          </div>
+                                        )}
+                                        {day.interestBreakdown.map((it) => (
+                                          <div
+                                            key={`${it.sourceId}-${it.date}`}
+                                            className="mt-0.5 text-[10px] font-medium text-rose-accent"
+                                          >
+                                            Interest due: {it.sourceName} (−
+                                            {formatCurrency(it.amount, currencySymbol)})
+                                          </div>
+                                        ))}
+                                        {day.maturingSources.map((ms) => (
+                                          <div
+                                            key={`mat-${ms.sourceId}`}
+                                            className="mt-0.5 text-[10px] font-semibold text-amber-accent"
+                                          >
+                                            Principal maturity: {ms.name} (
+                                            {formatCurrency(ms.remaining, currencySymbol)})
+                                          </div>
+                                        ))}
+                                      </div>
+
+                                      <div className="shrink-0 text-right">
+                                        <div className="font-bold text-ink">
+                                          {formatCurrency(day.projectedPool, currencySymbol)}
+                                        </div>
+                                        <div className="text-[10px] font-semibold text-jade">
+                                          {day.expectedCollection > 0
+                                            ? `+${formatCurrency(day.expectedCollection, currencySymbol)}`
+                                            : ''}
+                                        </div>
+                                        {day.capitalInterestOut > 0 && (
+                                          <div className="text-[10px] font-semibold text-rose-accent">
+                                            −{formatCurrency(day.capitalInterestOut, currencySymbol)}
+                                          </div>
+                                        )}
+                                      </div>
+                                    </li>
+                                  ))}
+                                </ul>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* TAB 2: Monthly P&L */}
+      {tab === 'pnl' && (
+        <section className="space-y-2">
+          <p className="px-0.5 text-[11px] text-ink-muted">
+            Gross profit includes collected interest across active &amp; completed loans. Monthly
+            capital interest is booked in the month it falls due (e.g., raised 29 Dec → Jan, Feb,
+            Mar expense).
+          </p>
+
+          <div className="space-y-2">
+            {analytics.monthlyPnL.map((row) => {
+              const isOpen = expandedPnLMonth === row.month;
+              return (
+                <div
+                  key={row.month}
+                  className="overflow-hidden rounded-2xl border border-border-subtle bg-surface"
+                >
+                  <button
+                    type="button"
+                    onClick={() => setExpandedPnLMonth(isOpen ? null : row.month)}
+                    className="flex w-full items-center justify-between gap-2 px-3.5 py-3 text-left transition hover:bg-surface-muted/40"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 text-sm font-bold text-ink">
+                        <span>{row.label}</span>
+                        {row.month === todayISO.slice(0, 7) && (
+                          <span className="rounded-full bg-jade-soft px-1.5 py-px text-[9px] font-bold text-jade">
+                            Current
+                          </span>
+                        )}
+                      </div>
+                      <div className="mt-0.5 text-[10px] text-ink-muted tabular-nums">
+                        Collected {formatCurrency(row.collectedTotal, currencySymbol)} · Lent{' '}
+                        {formatCurrency(row.lentTotal, currencySymbol)}
+                      </div>
+                    </div>
+
+                    <div className="text-right tabular-nums">
+                      <div
+                        className={`text-sm font-extrabold ${
+                          row.netEarnings >= 0 ? 'text-jade' : 'text-rose-accent'
+                        }`}
+                      >
+                        {row.netEarnings >= 0 ? '+' : ''}
+                        {formatCurrency(row.netEarnings, currencySymbol)}
+                      </div>
+                      <div className="text-[10px] text-ink-muted">Net earnings</div>
+                    </div>
+                  </button>
+
+                  <div className="grid grid-cols-3 divide-x divide-border-subtle border-t border-border-subtle bg-canvas/40 text-center text-[10px] tabular-nums">
+                    <div className="px-2 py-2">
+                      <div className="text-ink-muted">Gross Profit</div>
+                      <div className="mt-0.5 font-bold text-jade">
+                        +{formatCurrency(row.grossProfit, currencySymbol)}
+                      </div>
+                    </div>
+                    <div className="px-2 py-2">
+                      <div className="text-ink-muted">Expenses</div>
+                      <div className="mt-0.5 font-bold text-rose-accent">
+                        −{formatCurrency(row.totalExpenses, currencySymbol)}
+                      </div>
+                    </div>
+                    <div className="px-2 py-2">
+                      <div className="text-ink-muted">Waived</div>
+                      <div
+                        className={`mt-0.5 font-bold ${
+                          row.waivedLoss > 0 ? 'text-amber-accent' : 'text-ink-muted'
+                        }`}
+                      >
+                        {row.waivedLoss > 0
+                          ? `−${formatCurrency(row.waivedLoss, currencySymbol)}`
+                          : formatCurrency(0, currencySymbol)}
+                      </div>
+                    </div>
+                  </div>
+
+                  {isOpen && (
+                    <div className="space-y-1 border-t border-border-subtle bg-surface px-3.5 py-2.5 text-[11px] text-ink-secondary tabular-nums">
+                      <div className="flex justify-between">
+                        <span>Capital interest due</span>
+                        <span className="font-semibold text-rose-accent">
+                          −{formatCurrency(row.capitalInterestExpense, currencySymbol)}
+                        </span>
+                      </div>
+                      {row.interestItems.map((it) => (
+                        <div
+                          key={`${it.sourceId}-${it.date}`}
+                          className="flex justify-between pl-3 text-[10px] text-ink-muted"
+                        >
+                          <span>
+                            {it.sourceName} ({formatPercent(it.rate)} on{' '}
+                            {formatCurrency(it.principalBase, currencySymbol)} ·{' '}
+                            {formatDisplayDate(it.date, { omitYear: true })})
+                          </span>
+                          <span>{formatCurrency(it.amount, currencySymbol)}</span>
+                        </div>
+                      ))}
+                      <div className="flex justify-between">
+                        <span>Manual / other expenses</span>
+                        <span className="font-semibold text-ink">
+                          −{formatCurrency(row.otherExpense, currencySymbol)}
+                        </span>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {/* TAB 3: Capital Sources & Repayments */}
+      {tab === 'sources' && (
+        <section className="space-y-2.5">
+          {capital.sources.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-border-strong bg-surface/80 px-5 py-10 text-center">
+              <p className="text-xs font-medium text-ink-muted">
+                No capital sources recorded yet. Add your own savings or borrowed capital to
+                automatically track monthly interest expenses and pool balance.
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingSource(null);
+                  setSourceModalOpen(true);
+                }}
+                className="mt-3 inline-flex items-center gap-1 rounded-xl bg-jade px-3.5 py-2 text-xs font-semibold text-white hover:bg-jade-hover"
+              >
+                <Plus className="h-3.5 w-3.5" /> Add Capital Source
+              </button>
+            </div>
+          ) : (
+            capital.sources.map((src) => {
+              const repaid = getSourceRepaidAmount(src);
+              const remaining = Math.max(0, src.amount - repaid);
+              const repaidPct = src.amount > 0 ? Math.min(100, (repaid / src.amount) * 100) : 0;
+              const monthlyInt = remaining * (src.monthlyRate / 100);
+              const isFullyRepaid = remaining <= 0.01;
+
+              return (
+                <div
+                  key={src.id}
+                  className="overflow-hidden rounded-2xl border border-border-subtle bg-surface p-3.5"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <h3 className="truncate text-sm font-bold text-ink">{src.name}</h3>
+                        <span className="rounded-full bg-surface-muted px-1.5 py-px text-[10px] font-semibold text-ink-secondary tabular-nums">
+                          {src.monthlyRate > 0 ? `${formatPercent(src.monthlyRate)}/mo` : '0% (Own)'}
+                        </span>
+                        {isFullyRepaid && (
+                          <span className="rounded-full bg-jade-soft px-1.5 py-px text-[10px] font-semibold text-jade">
+                            Repaid
+                          </span>
+                        )}
+                      </div>
+                      <div className="mt-0.5 text-[11px] text-ink-muted tabular-nums">
+                        Raised {formatDisplayDate(src.dateRaised)}
+                        {src.dueDate && ` · Due ${formatDisplayDate(src.dueDate)}`}
+                      </div>
+                    </div>
+
+                    <div className="text-right tabular-nums">
+                      <div className="text-sm font-extrabold text-ink">
+                        {formatCurrency(remaining, currencySymbol)}
+                      </div>
+                      <div className="text-[10px] text-ink-muted">
+                        of {formatCurrency(src.amount, currencySymbol)}
+                      </div>
+                    </div>
+                  </div>
+
+                  {repaid > 0 && (
+                    <div className="mt-2">
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-surface-muted">
+                        <div
+                          className="h-full rounded-full bg-jade"
+                          style={{ width: `${repaidPct}%` }}
+                        />
+                      </div>
+                      <div className="mt-0.5 text-[10px] text-ink-muted tabular-nums">
+                        Repaid {formatCurrency(repaid, currencySymbol)} ({Math.round(repaidPct)}%)
+                      </div>
+                    </div>
+                  )}
+
+                  {!isFullyRepaid && monthlyInt > 0 && (
+                    <div className="mt-2 text-[11px] text-ink-secondary tabular-nums">
+                      Monthly interest:{' '}
+                      <strong className="text-rose-accent">
+                        {formatCurrency(monthlyInt, currencySymbol)}/mo
+                      </strong>{' '}
+                      <span className="text-ink-muted">
+                        (billed on day {Number(src.dateRaised.slice(8, 10))} of each following month)
+                      </span>
+                    </div>
+                  )}
+
+                  {src.notes && (
+                    <p className="mt-1 text-[10px] italic text-ink-muted">{src.notes}</p>
+                  )}
+
+                  {src.repayments.length > 0 && (
+                    <ul className="mt-2 space-y-1 border-t border-border-subtle/70 pt-2">
+                      {src.repayments.map((rep) => (
+                        <li
+                          key={rep.id}
+                          className="flex items-center justify-between gap-2 rounded-lg bg-canvas px-2.5 py-1 text-[10px] tabular-nums"
+                        >
+                          <div className="min-w-0 truncate">
+                            <span className="font-semibold text-ink">
+                              Repaid {formatCurrency(rep.amount, currencySymbol)}
+                            </span>
+                            <span className="ml-1.5 text-ink-muted">
+                              {formatDisplayDate(rep.date, { omitYear: true })}
+                            </span>
+                            {rep.note && <span className="ml-1.5 text-ink-muted">· {rep.note}</span>}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteRepayment(src.id, rep.id)}
+                            className="rounded p-0.5 text-ink-muted hover:bg-rose-soft hover:text-rose-accent"
+                            title="Delete repayment"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+
+                  <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-border-subtle pt-2">
+                    <div className="flex items-center gap-1.5">
+                      {!isFullyRepaid && (
+                        <button
+                          type="button"
+                          onClick={() => setRepaySource(src)}
+                          className="rounded-lg bg-jade-soft px-2.5 py-1 text-[11px] font-semibold text-jade hover:bg-jade hover:text-white"
+                        >
+                          + Repay Principal
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingSource(src);
+                          setSourceModalOpen(true);
+                        }}
+                        className="inline-flex items-center gap-1 rounded-lg border border-border-subtle bg-surface px-2.5 py-1 text-[11px] font-medium text-ink-secondary hover:text-ink"
+                      >
+                        <Edit3 className="h-3 w-3" /> Edit
+                      </button>
+                    </div>
+
+                    {confirmDeleteSourceId === src.id ? (
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteSource(src.id)}
+                          className="rounded-lg bg-rose-accent px-2 py-1 text-[10px] font-semibold text-white"
+                        >
+                          Delete?
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteSourceId(null)}
+                          className="rounded-lg border border-border-subtle px-2 py-1 text-[10px] text-ink-secondary"
+                        >
+                          No
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteSourceId(src.id)}
+                        className="rounded-lg border border-border-subtle p-1.5 text-ink-muted hover:border-rose-200 hover:bg-rose-soft hover:text-rose-accent"
+                        title="Delete capital source"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </section>
+      )}
+
+      {/* TAB 4: Manual Expenses */}
+      {tab === 'expenses' && (
+        <section className="space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border-subtle bg-surface px-3.5 py-2.5 text-[11px] text-ink-secondary">
+            <span>
+              Monthly capital interest ({formatCurrency(analytics.totalInterestExpenseToDate, currencySymbol)}{' '}
+              due to date) is <strong className="text-ink">auto-calculated</strong>. Log only extra
+              or operational expenses here.
+            </span>
+            <button
+              type="button"
+              onClick={() => setExpenseModalOpen(true)}
+              className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-jade px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-jade-hover"
+            >
+              <Plus className="h-3 w-3" /> Add Expense
+            </button>
+          </div>
+
+          {capital.expenses.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-border-strong bg-surface/80 px-5 py-10 text-center text-xs text-ink-muted">
+              No manual expenses recorded yet.
+            </div>
+          ) : (
+            <div className="overflow-hidden rounded-2xl border border-border-subtle bg-surface">
+              <ul className="divide-y divide-border-subtle">
+                {capital.expenses.map((exp) => {
+                  const srcName = exp.sourceId
+                    ? capital.sources.find((s) => s.id === exp.sourceId)?.name
+                    : '';
+                  return (
+                    <li
+                      key={exp.id}
+                      className="flex items-center justify-between gap-2 px-3.5 py-2.5 text-xs tabular-nums"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="rounded-full bg-surface-muted px-1.5 py-px text-[9px] font-bold uppercase text-ink-secondary">
+                            {exp.category}
+                          </span>
+                          <span className="font-semibold text-ink">
+                            {formatDisplayDate(exp.date)}
+                          </span>
+                          {srcName && (
+                            <span className="text-[10px] text-ink-muted">· {srcName}</span>
+                          )}
+                        </div>
+                        {exp.note && (
+                          <p className="mt-0.5 truncate text-[11px] text-ink-muted">{exp.note}</p>
+                        )}
+                      </div>
+
+                      <div className="flex shrink-0 items-center gap-2">
+                        <span className="font-bold text-rose-accent">
+                          −{formatCurrency(exp.amount, currencySymbol)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteExpense(exp.id)}
+                          className="rounded p-1 text-ink-muted hover:bg-rose-soft hover:text-rose-accent"
+                          title="Delete expense"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Modals */}
+      {sourceModalOpen && (
+        <CapitalSourceModal
+          existing={editingSource}
+          todayISO={todayISO}
+          currencySymbol={currencySymbol}
+          onClose={() => {
+            setSourceModalOpen(false);
+            setEditingSource(null);
+          }}
+          onSave={handleSaveSource}
+        />
+      )}
+
+      {repaySource && (
+        <CapitalRepaymentModal
+          source={repaySource}
+          todayISO={todayISO}
+          currencySymbol={currencySymbol}
+          onClose={() => setRepaySource(null)}
+          onSave={(date, amount, note) =>
+            handleAddRepayment(repaySource.id, date, amount, note)
+          }
+        />
+      )}
+
+      {expenseModalOpen && (
+        <CapitalExpenseModal
+          sources={capital.sources}
+          todayISO={todayISO}
+          currencySymbol={currencySymbol}
+          onClose={() => setExpenseModalOpen(false)}
+          onSave={handleAddExpense}
+        />
+      )}
+    </div>
+  );
+}
+
+function CapitalSourceModal({
+  existing,
+  todayISO,
+  currencySymbol,
+  onClose,
+  onSave,
+}: {
+  existing: CapitalSource | null;
+  todayISO: string;
+  currencySymbol: string;
+  onClose: () => void;
+  onSave: (src: CapitalSource) => void;
+}) {
+  const [name, setName] = useState(existing?.name ?? '');
+  const [amount, setAmount] = useState(existing ? String(existing.amount) : '');
+  const [dateRaised, setDateRaised] = useState(existing?.dateRaised ?? todayISO);
+  const [monthlyRate, setMonthlyRate] = useState(
+    existing ? String(existing.monthlyRate) : '2',
+  );
+  const [dueDate, setDueDate] = useState(existing?.dueDate ?? '');
+  const [notes, setNotes] = useState(existing?.notes ?? '');
+  const [error, setError] = useState('');
+
+  const parsedAmount = Number.parseFloat(amount) || 0;
+  const parsedRate = Math.max(0, Number.parseFloat(monthlyRate) || 0);
+  const monthlyIntPreview = parsedAmount * (parsedRate / 100);
+
+  function handleSubmit(e: FormEvent) {
+    e.preventDefault();
+    if (!name.trim()) {
+      setError('Enter a source name.');
+      return;
+    }
+    if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
+      setError('Enter an amount greater than 0.');
+      return;
+    }
+    onSave({
+      id: existing?.id ?? generateId('cap'),
+      name: name.trim().slice(0, 80),
+      amount: Math.round(parsedAmount * 100) / 100,
+      dateRaised,
+      monthlyRate: Math.min(100, parsedRate),
+      dueDate: dueDate || '',
+      repayments: existing?.repayments ?? [],
+      notes: notes.trim().slice(0, 300),
+      createdAt: existing?.createdAt ?? new Date().toISOString(),
+    });
+  }
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-ink/35 p-4 backdrop-blur-[2px]"
+      onClick={onClose}
+    >
+      <div
+        className="animate-modal-in w-full max-w-md rounded-2xl border border-border-subtle bg-surface shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between border-b border-border-subtle px-5 py-4">
+          <h2 className="text-base font-bold text-ink">
+            {existing ? 'Edit Capital Source' : 'Add Capital Source'}
+          </h2>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-lg p-1.5 text-ink-muted hover:bg-surface-muted hover:text-ink"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="space-y-3.5 p-5">
+          <div>
+            <label className="block text-xs font-semibold text-ink-secondary">
+              Source Name
+            </label>
+            <input
+              type="text"
+              value={name}
+              onChange={(e) => {
+                setName(e.target.value);
+                setError('');
+              }}
+              placeholder="e.g. Friend - Raj, Own Savings, OD"
+              className="mt-1 w-full rounded-xl border border-border-subtle bg-surface px-3 py-2 text-sm text-ink outline-none focus:border-jade focus:ring-2 focus:ring-jade/15"
+            />
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-ink-secondary">
+                Amount ({currencySymbol})
+              </label>
+              <input
+                type="number"
+                step="any"
+                min="1"
+                value={amount}
+                onChange={(e) => {
+                  setAmount(e.target.value);
+                  setError('');
+                }}
+                placeholder="100000"
+                className="mt-1 w-full rounded-xl border border-border-subtle bg-surface px-3 py-2 text-sm font-semibold text-ink tabular-nums outline-none focus:border-jade focus:ring-2 focus:ring-jade/15"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-ink-secondary">
+                Date Raised
+              </label>
+              <input
+                type="date"
+                value={dateRaised}
+                onChange={(e) => setDateRaised(e.target.value)}
+                className="mt-1 w-full rounded-xl border border-border-subtle bg-surface px-3 py-2 text-sm text-ink outline-none focus:border-jade focus:ring-2 focus:ring-jade/15"
+              />
+            </div>
+          </div>
+
+          <div>
+            <div className="flex items-center justify-between">
+              <label className="block text-xs font-semibold text-ink-secondary">
+                Monthly Interest Rate (%)
+              </label>
+              <div className="flex gap-1">
+                {RATE_PRESETS.map((r) => (
+                  <button
+                    key={r}
+                    type="button"
+                    onClick={() => setMonthlyRate(String(r))}
+                    className={`rounded-md px-1.5 py-0.5 text-[10px] font-semibold transition ${
+                      parsedRate === r
+                        ? 'bg-ink text-white'
+                        : 'bg-surface-muted text-ink-secondary hover:text-ink'
+                    }`}
+                  >
+                    {r}%
+                  </button>
+                ))}
+              </div>
+            </div>
+            <input
+              type="number"
+              step="any"
+              min="0"
+              max="100"
+              value={monthlyRate}
+              onChange={(e) => setMonthlyRate(e.target.value)}
+              className="mt-1 w-full rounded-xl border border-border-subtle bg-surface px-3 py-2 text-sm font-semibold text-ink tabular-nums outline-none focus:border-jade focus:ring-2 focus:ring-jade/15"
+            />
+            {parsedAmount > 0 && parsedRate > 0 && (
+              <p className="mt-1 text-[11px] text-ink-muted tabular-nums">
+                Auto-expense:{' '}
+                <strong className="text-rose-accent">
+                  {formatCurrency(monthlyIntPreview, currencySymbol)}/month
+                </strong>{' '}
+                starting next month on day {Number(dateRaised.slice(8, 10))}.
+              </p>
+            )}
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-ink-secondary">
+              Repayment / Maturity Date (optional)
+            </label>
+            <input
+              type="date"
+              value={dueDate}
+              onChange={(e) => setDueDate(e.target.value)}
+              className="mt-1 w-full rounded-xl border border-border-subtle bg-surface px-3 py-2 text-sm text-ink outline-none focus:border-jade focus:ring-2 focus:ring-jade/15"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-ink-secondary">
+              Notes (optional)
+            </label>
+            <input
+              type="text"
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              placeholder="e.g. Monthly interest via UPI"
+              className="mt-1 w-full rounded-xl border border-border-subtle bg-surface px-3 py-2 text-sm text-ink outline-none focus:border-jade focus:ring-2 focus:ring-jade/15"
+            />
+          </div>
+
+          {error && <p className="text-xs font-medium text-rose-accent">{error}</p>}
+
+          <div className="flex justify-end gap-2 pt-1">
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-xl border border-border-subtle px-4 py-2 text-xs font-semibold text-ink-secondary hover:bg-surface-muted"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="rounded-xl bg-jade px-4 py-2 text-xs font-semibold text-white hover:bg-jade-hover"
+            >
+              {existing ? 'Save Changes' : 'Add Capital'}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+function CapitalRepaymentModal({
+  source,
+  todayISO,
+  currencySymbol,
+  onClose,
+  onSave,
+}: {
+  source: CapitalSource;
+  todayISO: string;
+  currencySymbol: string;
+  onClose: () => void;
+  onSave: (date: string, amount: number, note: string) => void;
+}) {
+  const remaining = Math.max(0, source.amount - getSourceRepaidAmount(source));
+  const [date, setDate] = useState(todayISO);
+  const [amount, setAmount] = useState(String(remaining));
+  const [note, setNote] = useState('');
+  const [error, setError] = useState('');
+
+  function handleSubmit(e: FormEvent) {
+    e.preventDefault();
+    const val = Number.parseFloat(amount) || 0;
+    if (val <= 0) {
+      setError('Enter an amount greater than 0.');
+      return;
+    }
+    onSave(date, Math.round(val * 100) / 100, note.trim().slice(0, 200));
+  }
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-ink/35 p-4 backdrop-blur-[2px]"
+      onClick={onClose}
+    >
+      <div
+        className="animate-modal-in w-full max-w-sm rounded-2xl border border-border-subtle bg-surface shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between border-b border-border-subtle px-5 py-4">
+          <div>
+            <h2 className="text-base font-bold text-ink">Repay Principal</h2>
+            <p className="text-xs text-ink-muted">
+              {source.name} · Remaining {formatCurrency(remaining, currencySymbol)}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-lg p-1.5 text-ink-muted hover:bg-surface-muted"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="space-y-3.5 p-5">
+          <div>
+            <label className="block text-xs font-semibold text-ink-secondary">Date</label>
+            <input
+              type="date"
+              value={date}
+              onChange={(e) => setDate(e.target.value)}
+              className="mt-1 w-full rounded-xl border border-border-subtle bg-surface px-3 py-2 text-sm text-ink outline-none focus:border-jade"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-ink-secondary">
+              Amount ({currencySymbol})
+            </label>
+            <input
+              type="number"
+              step="any"
+              min="1"
+              value={amount}
+              onChange={(e) => {
+                setAmount(e.target.value);
+                setError('');
+              }}
+              className="mt-1 w-full rounded-xl border border-border-subtle bg-surface px-3 py-2 text-sm font-semibold text-ink tabular-nums outline-none focus:border-jade"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-ink-secondary">
+              Note (optional)
+            </label>
+            <input
+              type="text"
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+              placeholder="e.g. Partial principal returned"
+              className="mt-1 w-full rounded-xl border border-border-subtle bg-surface px-3 py-2 text-sm text-ink outline-none focus:border-jade"
+            />
+          </div>
+          {error && <p className="text-xs font-medium text-rose-accent">{error}</p>}
+          <div className="flex justify-end gap-2 pt-1">
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-xl border border-border-subtle px-4 py-2 text-xs font-semibold text-ink-secondary"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="rounded-xl bg-jade px-4 py-2 text-xs font-semibold text-white hover:bg-jade-hover"
+            >
+              Save Repayment
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+function CapitalExpenseModal({
+  sources,
+  todayISO,
+  currencySymbol,
+  onClose,
+  onSave,
+}: {
+  sources: CapitalSource[];
+  todayISO: string;
+  currencySymbol: string;
+  onClose: () => void;
+  onSave: (exp: CapitalExpense) => void;
+}) {
+  const [date, setDate] = useState(todayISO);
+  const [amount, setAmount] = useState('');
+  const [category, setCategory] = useState<CapitalExpenseCategory>('ops');
+  const [sourceId, setSourceId] = useState('');
+  const [note, setNote] = useState('');
+  const [error, setError] = useState('');
+
+  function handleSubmit(e: FormEvent) {
+    e.preventDefault();
+    const val = Number.parseFloat(amount) || 0;
+    if (val <= 0) {
+      setError('Enter an amount greater than 0.');
+      return;
+    }
+    onSave({
+      id: generateId('exp'),
+      date,
+      amount: Math.round(val * 100) / 100,
+      category,
+      sourceId,
+      note: note.trim().slice(0, 200),
+      createdAt: new Date().toISOString(),
+    });
+  }
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-ink/35 p-4 backdrop-blur-[2px]"
+      onClick={onClose}
+    >
+      <div
+        className="animate-modal-in w-full max-w-sm rounded-2xl border border-border-subtle bg-surface shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between border-b border-border-subtle px-5 py-4">
+          <h2 className="text-base font-bold text-ink">Add Expense</h2>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-lg p-1.5 text-ink-muted hover:bg-surface-muted"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="space-y-3.5 p-5">
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-ink-secondary">Date</label>
+              <input
+                type="date"
+                value={date}
+                onChange={(e) => setDate(e.target.value)}
+                className="mt-1 w-full rounded-xl border border-border-subtle bg-surface px-3 py-2 text-sm text-ink outline-none focus:border-jade"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-ink-secondary">
+                Amount ({currencySymbol})
+              </label>
+              <input
+                type="number"
+                step="any"
+                min="1"
+                value={amount}
+                onChange={(e) => {
+                  setAmount(e.target.value);
+                  setError('');
+                }}
+                placeholder="500"
+                className="mt-1 w-full rounded-xl border border-border-subtle bg-surface px-3 py-2 text-sm font-semibold text-ink tabular-nums outline-none focus:border-jade"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-ink-secondary">Category</label>
+              <select
+                value={category}
+                onChange={(e) => setCategory(e.target.value as CapitalExpenseCategory)}
+                className="mt-1 w-full rounded-xl border border-border-subtle bg-surface px-3 py-2 text-sm text-ink outline-none focus:border-jade"
+              >
+                <option value="ops">Ops / Travel</option>
+                <option value="interest">Interest adj.</option>
+                <option value="other">Other</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-ink-secondary">
+                Source (opt.)
+              </label>
+              <select
+                value={sourceId}
+                onChange={(e) => setSourceId(e.target.value)}
+                className="mt-1 w-full rounded-xl border border-border-subtle bg-surface px-3 py-2 text-sm text-ink outline-none focus:border-jade"
+              >
+                <option value="">None</option>
+                {sources.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-ink-secondary">
+              Note (optional)
+            </label>
+            <input
+              type="text"
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+              placeholder="e.g. Fuel, bank charge, adjustment"
+              className="mt-1 w-full rounded-xl border border-border-subtle bg-surface px-3 py-2 text-sm text-ink outline-none focus:border-jade"
+            />
+          </div>
+
+          {error && <p className="text-xs font-medium text-rose-accent">{error}</p>}
+
+          <div className="flex justify-end gap-2 pt-1">
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-xl border border-border-subtle px-4 py-2 text-xs font-semibold text-ink-secondary"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="rounded-xl bg-jade px-4 py-2 text-xs font-semibold text-white hover:bg-jade-hover"
+            >
+              Save Expense
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}

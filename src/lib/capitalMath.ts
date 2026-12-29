@@ -126,6 +126,21 @@ export interface MonthlyPnLRow {
   interestItems: ScheduledInterestItem[];
 }
 
+export interface ExpectedMonthlyPnLRow {
+  month: string;
+  label: string;
+  collectedInterest: number;
+  scheduledInterest: number;
+  grossProfit: number;
+  waivedLoss: number;
+  capitalInterestExpense: number;
+  otherExpense: number;
+  totalExpenses: number;
+  netEarnings: number;
+  interestItems: ScheduledInterestItem[];
+  manualExpenseItems: CapitalPoolData['expenses'];
+}
+
 export interface ForecastDayItem {
   date: string;
   expectedCollection: number;
@@ -199,6 +214,9 @@ export interface CapitalPoolAnalytics {
   totalManualExpensesToDate: number;
   totalExpensesToDate: number;
   netProfitToDate: number;
+  totalExpectedGrossProfit: number;
+  totalExpectedExpenses: number;
+  totalExpectedNetEarnings: number;
   availableCash: number;
   capitalUtilizationPct: number;
   avgLendingMonthlyRate: number;
@@ -209,8 +227,12 @@ export interface CapitalPoolAnalytics {
   upcomingInterest: UpcomingReminder[];
   /** Sorted newest-first */
   monthlyPnL: MonthlyPnLRow[];
-  /** Sorted chronologically */
+  /** Current month + next 2 months, combining actual & expected */
+  expectedMonthlyPnL: ExpectedMonthlyPnLRow[];
+  /** Sorted chronologically (all active forecast months) */
   forecastMonths: ForecastMonthGroup[];
+  /** Sorted chronologically (current month + next 2 months) */
+  forecastMonths3M: ForecastMonthGroup[];
 }
 
 export function sanitizeCapitalPoolData(data: Partial<CapitalPoolData> | null | undefined): CapitalPoolData {
@@ -333,8 +355,24 @@ export function computeCapitalPoolAnalytics(
   }
   const avgLendingMonthlyRate = activeLentTotal > 0 ? activeLendingRateNum / activeLentTotal : 0;
 
-  // Determine forecast horizon: furthest active loan effective end date, minimum 2 months ahead
-  let maxForecastDate = addMonthsClamped(todayISO, 2);
+  // Current month + next 2 months window (e.g. Dec 2026, Jan 2027, Feb 2027)
+  const firstOfCurrentMonth = `${todayISO.slice(0, 7)}-01`;
+  const windowMonths = [
+    firstOfCurrentMonth.slice(0, 7),
+    addMonthsClamped(firstOfCurrentMonth, 1).slice(0, 7),
+    addMonthsClamped(firstOfCurrentMonth, 2).slice(0, 7),
+  ];
+  const windowEndMonth = windowMonths[2];
+  const windowEndDate = `${windowEndMonth}-${String(
+    new Date(
+      Number(windowEndMonth.slice(0, 4)),
+      Number(windowEndMonth.slice(5, 7)),
+      0,
+    ).getDate(),
+  ).padStart(2, '0')}`;
+
+  // Determine forecast horizon: furthest active loan effective end date, minimum end of current+2 months
+  let maxForecastDate = windowEndDate;
   for (const { metrics } of activeLoans) {
     if (metrics.effectiveEndDate > maxForecastDate) {
       maxForecastDate = metrics.effectiveEndDate;
@@ -699,6 +737,77 @@ export function computeCapitalPoolAnalytics(
       };
     });
 
+  // Restrict 3-month forecast view to current month + next 2 months
+  const windowMonthSet = new Set(windowMonths);
+  const forecastMonths3M = forecastMonths.filter((m) => windowMonthSet.has(m.month));
+
+  // Build scheduled interest by month from dayCollections (active loans remaining installments)
+  const scheduledInterestByMonth = new Map<string, number>();
+  for (const [dateKey, slot] of dayCollections.entries()) {
+    const m = dateKey.slice(0, 7);
+    scheduledInterestByMonth.set(
+      m,
+      round2((scheduledInterestByMonth.get(m) ?? 0) + slot.interest),
+    );
+  }
+
+  // Group ALL manual expenses by month (including future-dated ones)
+  const allManualExpByMonth = new Map<string, CapitalPoolData['expenses']>();
+  for (const exp of capital.expenses) {
+    const m = exp.date.slice(0, 7);
+    const list = allManualExpByMonth.get(m);
+    if (list) list.push(exp);
+    else allManualExpByMonth.set(m, [exp]);
+  }
+
+  // 3-month Expected P&L (current + next 2 months) combining actual collected + scheduled future
+  const expectedMonthlyPnL: ExpectedMonthlyPnLRow[] = windowMonths.map((month) => {
+    const collectedInterest = round2(grossByMonth.get(month) ?? 0);
+    const scheduledInterest = round2(scheduledInterestByMonth.get(month) ?? 0);
+    const grossProfit = round2(collectedInterest + scheduledInterest);
+    const waivedLoss = round2(waivedByMonth.get(month) ?? 0);
+    const interestItems = interestByMonth.get(month) ?? [];
+    const capitalInterestExpense = round2(
+      interestItems.reduce((sum, it) => sum + it.amount, 0),
+    );
+    const manualExpenseItems = (allManualExpByMonth.get(month) ?? []).slice().sort((a, b) =>
+      b.date.localeCompare(a.date),
+    );
+    const otherExpense = round2(
+      manualExpenseItems.reduce((sum, e) => sum + e.amount, 0),
+    );
+    const totalExpenses = round2(capitalInterestExpense + otherExpense);
+    return {
+      month,
+      label: getMonthLabel(month),
+      collectedInterest,
+      scheduledInterest,
+      grossProfit,
+      waivedLoss,
+      capitalInterestExpense,
+      otherExpense,
+      totalExpenses,
+      netEarnings: round2(grossProfit - waivedLoss - totalExpenses),
+      interestItems,
+      manualExpenseItems,
+    };
+  });
+
+  // Total expected P&L based on ALL defined (non-archived) loans
+  const totalExpectedGrossProfit = round2(
+    liveLoans.reduce((sum, { metrics }) => sum + metrics.interest, 0),
+  );
+  const allScheduledInterestTotal = round2(
+    interestSchedule.reduce((sum, it) => sum + it.amount, 0),
+  );
+  const allManualExpensesTotal = round2(
+    capital.expenses.reduce((sum, e) => sum + e.amount, 0),
+  );
+  const totalExpectedExpenses = round2(allScheduledInterestTotal + allManualExpensesTotal);
+  const totalExpectedNetEarnings = round2(
+    totalExpectedGrossProfit - totalWaived - totalExpectedExpenses,
+  );
+
   return {
     totalRaised,
     totalRepaid,
@@ -715,6 +824,9 @@ export function computeCapitalPoolAnalytics(
     totalManualExpensesToDate,
     totalExpensesToDate,
     netProfitToDate,
+    totalExpectedGrossProfit,
+    totalExpectedExpenses,
+    totalExpectedNetEarnings,
     availableCash,
     capitalUtilizationPct,
     avgLendingMonthlyRate,
@@ -724,6 +836,8 @@ export function computeCapitalPoolAnalytics(
     upcomingMaturities,
     upcomingInterest,
     monthlyPnL,
+    expectedMonthlyPnL,
     forecastMonths,
+    forecastMonths3M,
   };
 }

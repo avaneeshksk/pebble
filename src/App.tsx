@@ -7,6 +7,10 @@ import {
 } from 'firebase/auth';
 import {
   AlertTriangle,
+  ArrowLeft,
+  Calendar,
+  ChevronLeft,
+  ChevronRight,
   Download,
   MessageSquareText,
   Plus,
@@ -26,7 +30,12 @@ import {
   UserPreferences,
 } from './types';
 import { sanitizeCapitalPoolData } from './lib/capitalMath';
-import { getEffectiveTodayISO } from './lib/date';
+import {
+  addDays,
+  formatDisplayDate,
+  formatWeekday,
+  getEffectiveTodayISO,
+} from './lib/date';
 import { auth, isFirebaseConfigured } from './lib/firebase';
 import {
   computeLoanMetrics,
@@ -149,17 +158,25 @@ export function App() {
   const [loadTimedOut, setLoadTimedOut] = useState(false);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [activeView, setActiveView] = useState<AppView>('home');
+  const [todayViewDate, setTodayViewDate] = useState<string>(() => todayISO);
+  const [addCapitalSignal, setAddCapitalSignal] = useState<number>(0);
   const [capitalPool, setCapitalPool] = useState<CapitalPoolData>(() => loadLocalCapitalPool());
 
-  const navigateToView = useCallback((nextView: AppView) => {
-    setActiveView(nextView);
-    if (nextView === 'home') {
-      window.scrollTo({ top: 0, behavior: 'auto' });
-    } else {
-      window.history.pushState({ pebbleView: nextView }, '');
-      window.scrollTo({ top: 0, behavior: 'auto' });
-    }
-  }, []);
+  const navigateToView = useCallback(
+    (nextView: AppView) => {
+      if (nextView === 'today') {
+        setTodayViewDate(todayISO);
+      }
+      setActiveView(nextView);
+      if (nextView === 'home') {
+        window.scrollTo({ top: 0, behavior: 'auto' });
+      } else {
+        window.history.pushState({ pebbleView: nextView }, '');
+        window.scrollTo({ top: 0, behavior: 'auto' });
+      }
+    },
+    [todayISO],
+  );
 
   useEffect(() => {
     const onPopState = () => {
@@ -1111,55 +1128,158 @@ export function App() {
 
   return (
     <div className="min-h-screen pb-14">
-      {/* Compact Sticky Header */}
+      {/* Compact Sticky Header (replaced per sub-page instead of stacking a second bar) */}
       <header className="sticky top-0 z-30 border-b border-border-subtle/90 bg-canvas/90 backdrop-blur-md">
         <div className="mx-auto flex max-w-5xl items-center justify-between gap-2 px-3.5 py-2.5 sm:px-5">
-          <div className="flex items-center gap-2">
-            <img
-              src="/pebble.svg"
-              alt={isNative ? 'Pebble' : 'Pebble Lite'}
-              className="h-8 w-8 rounded-xl shadow-xs"
-            />
-            <div className="leading-tight">
-              <h1 className="text-base font-extrabold tracking-tight text-ink">
-                {isNative ? 'Pebble' : 'Pebble Lite'}
-              </h1>
-            </div>
-          </div>
+          {activeView === 'today' ? (
+            <>
+              <div className="flex min-w-0 items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => navigateToView('home')}
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-border-subtle bg-surface text-ink-secondary transition hover:border-border-strong hover:text-ink"
+                  aria-label="Back to home"
+                >
+                  <ArrowLeft className="h-4 w-4" />
+                </button>
+                <div className="min-w-0 leading-tight">
+                  <h1 className="truncate text-sm font-extrabold tracking-tight text-ink sm:text-base">
+                    {todayViewDate === todayISO ? "Today's Collection" : 'Daily Collection'}
+                  </h1>
+                  <p className="truncate text-[10px] text-ink-muted">
+                    {todayViewDate === todayISO
+                      ? `Today · ${formatDisplayDate(todayViewDate, { omitYear: true })}`
+                      : `${formatWeekday(todayViewDate)} · ${formatDisplayDate(todayViewDate, { omitYear: true })}`}
+                  </p>
+                </div>
+              </div>
 
-          <div className="flex items-center gap-1.5 sm:gap-2">
-            <button
-              type="button"
-              onClick={() => setSmsModalState({ open: true, initialText: '', forcedLoanId: null })}
-              className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-border-strong bg-surface px-2.5 text-xs font-semibold text-ink hover:border-jade hover:text-jade sm:px-3"
-              aria-label="SMS Auto-Sync and Alerts"
-              title="SMS Auto-Sync & Alerts"
-            >
-              <MessageSquareText className="h-4 w-4 text-jade" />
-              <span className="hidden sm:inline">SMS</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setEditingLoan(null);
-                setLoanPrefill(null);
-                setShowLoanModal(true);
-              }}
-              className="inline-flex h-9 items-center gap-1 rounded-xl bg-jade px-3 text-xs font-semibold text-white shadow-xs hover:bg-jade-hover active:scale-[0.98]"
-            >
-              <Plus className="h-4 w-4" />
-              <span>Loan</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowSettings(true)}
-              className="flex h-9 w-9 items-center justify-center rounded-xl border border-border-subtle bg-surface text-ink-secondary hover:text-ink"
-              aria-label="Settings"
-              title="Settings & Backup"
-            >
-              <Settings className="h-4 w-4" />
-            </button>
-          </div>
+              <div className="flex shrink-0 items-center gap-1 rounded-xl border border-border-subtle bg-surface p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setTodayViewDate((d) => addDays(d, -1))}
+                  className="flex h-7 w-7 items-center justify-center rounded-lg text-ink-secondary hover:bg-surface-muted hover:text-ink"
+                  aria-label="Previous day"
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" />
+                </button>
+                <label className="relative flex cursor-pointer items-center gap-1 rounded-lg px-1.5 py-1 text-[11px] font-semibold text-ink hover:bg-surface-muted">
+                  <Calendar className="h-3 w-3 text-ink-muted" />
+                  <span className="hidden sm:inline">
+                    {formatDisplayDate(todayViewDate, { omitYear: true })}
+                  </span>
+                  <input
+                    type="date"
+                    value={todayViewDate}
+                    max={todayISO}
+                    onChange={(e) => {
+                      if (e.target.value) setTodayViewDate(e.target.value);
+                    }}
+                    className="sr-only"
+                  />
+                </label>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setTodayViewDate((d) => (d < todayISO ? addDays(d, 1) : d))
+                  }
+                  disabled={todayViewDate === todayISO}
+                  className="flex h-7 w-7 items-center justify-center rounded-lg text-ink-secondary hover:bg-surface-muted hover:text-ink disabled:opacity-35"
+                  aria-label="Next day"
+                >
+                  <ChevronRight className="h-3.5 w-3.5" />
+                </button>
+                {todayViewDate !== todayISO && (
+                  <button
+                    type="button"
+                    onClick={() => setTodayViewDate(todayISO)}
+                    className="rounded-lg bg-jade-soft px-2 py-1 text-[10px] font-semibold text-jade hover:bg-jade hover:text-white"
+                  >
+                    Today
+                  </button>
+                )}
+              </div>
+            </>
+          ) : activeView === 'capital' ? (
+            <>
+              <div className="flex min-w-0 items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => navigateToView('home')}
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-border-subtle bg-surface text-ink-secondary transition hover:border-border-strong hover:text-ink"
+                  aria-label="Back to home"
+                >
+                  <ArrowLeft className="h-4 w-4" />
+                </button>
+                <div className="min-w-0 leading-tight">
+                  <h1 className="truncate text-sm font-extrabold tracking-tight text-ink sm:text-base">
+                    Capital Pool
+                  </h1>
+                  <p className="truncate text-[10px] text-ink-muted">
+                    Capital, pool forecast &amp; P&amp;L
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setAddCapitalSignal((n) => n + 1)}
+                className="inline-flex h-8 shrink-0 items-center gap-1 rounded-xl bg-jade px-2.5 text-xs font-semibold text-white shadow-xs hover:bg-jade-hover active:scale-[0.98]"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>Capital</span>
+              </button>
+            </>
+          ) : (
+            <>
+              <div className="flex items-center gap-2">
+                <img
+                  src="/pebble.svg"
+                  alt={isNative ? 'Pebble' : 'Pebble Lite'}
+                  className="h-8 w-8 rounded-xl shadow-xs"
+                />
+                <div className="leading-tight">
+                  <h1 className="text-base font-extrabold tracking-tight text-ink">
+                    {isNative ? 'Pebble' : 'Pebble Lite'}
+                  </h1>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1.5 sm:gap-2">
+                <button
+                  type="button"
+                  onClick={() => setSmsModalState({ open: true, initialText: '', forcedLoanId: null })}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-border-strong bg-surface px-2.5 text-xs font-semibold text-ink hover:border-jade hover:text-jade sm:px-3"
+                  aria-label="SMS Auto-Sync and Alerts"
+                  title="SMS Auto-Sync & Alerts"
+                >
+                  <MessageSquareText className="h-4 w-4 text-jade" />
+                  <span className="hidden sm:inline">SMS</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingLoan(null);
+                    setLoanPrefill(null);
+                    setShowLoanModal(true);
+                  }}
+                  className="inline-flex h-9 items-center gap-1 rounded-xl bg-jade px-3 text-xs font-semibold text-white shadow-xs hover:bg-jade-hover active:scale-[0.98]"
+                >
+                  <Plus className="h-4 w-4" />
+                  <span>Loan</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowSettings(true)}
+                  className="flex h-9 w-9 items-center justify-center rounded-xl border border-border-subtle bg-surface text-ink-secondary hover:text-ink"
+                  aria-label="Settings"
+                  title="Settings & Backup"
+                >
+                  <Settings className="h-4 w-4" />
+                </button>
+              </div>
+            </>
+          )}
         </div>
       </header>
 
@@ -1217,8 +1337,8 @@ export function App() {
           <TodayCollectionView
             items={loansWithMetrics}
             todayISO={todayISO}
+            selectedDate={todayViewDate}
             currencySymbol={preferences.currencySymbol}
-            onBack={() => navigateToView('home')}
             onQuickMarkPaid={handleQuickMarkPaid}
             onOpenPaymentModal={(loan, date) =>
               setPaymentModalState({ loanId: loan.id, date })
@@ -1235,7 +1355,7 @@ export function App() {
             capital={capitalPool}
             todayISO={todayISO}
             currencySymbol={preferences.currencySymbol}
-            onBack={() => navigateToView('home')}
+            addSourceSignal={addCapitalSignal}
             onUpdateCapital={(next) => void persistCapitalPool(next)}
           />
         ) : (

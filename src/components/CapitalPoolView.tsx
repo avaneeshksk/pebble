@@ -1,14 +1,12 @@
-import { FormEvent, useMemo, useState } from 'react';
+import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
-  ArrowLeft,
   CalendarClock,
   ChevronDown,
   ChevronRight,
   Edit3,
   Plus,
   Trash2,
-  TrendingUp,
   Wallet,
   X,
 } from 'lucide-react';
@@ -31,11 +29,9 @@ interface CapitalPoolViewProps {
   capital: CapitalPoolData;
   todayISO: string;
   currencySymbol: string;
-  onBack: () => void;
+  addSourceSignal: number;
   onUpdateCapital: (next: CapitalPoolData) => void;
 }
-
-type CapitalTab = 'forecast' | 'pnl' | 'sources' | 'expenses';
 
 const RATE_PRESETS = [0, 1, 1.5, 2, 2.5, 3];
 
@@ -51,10 +47,11 @@ export function CapitalPoolView({
   capital,
   todayISO,
   currencySymbol,
-  onBack,
+  addSourceSignal,
   onUpdateCapital,
 }: CapitalPoolViewProps) {
-  const [tab, setTab] = useState<CapitalTab>('forecast');
+  const [raisedExpanded, setRaisedExpanded] = useState(false);
+  const [poolExpanded, setPoolExpanded] = useState(false);
   const [expandedMonth, setExpandedMonth] = useState<string | null>(null);
   const [expandedWeek, setExpandedWeek] = useState<string | null>(null);
   const [expandedPnLMonth, setExpandedPnLMonth] = useState<string | null>(null);
@@ -65,14 +62,23 @@ export function CapitalPoolView({
   const [expenseModalOpen, setExpenseModalOpen] = useState(false);
   const [confirmDeleteSourceId, setConfirmDeleteSourceId] = useState<string | null>(null);
 
+  const lastSignalRef = useRef(addSourceSignal);
+  useEffect(() => {
+    if (addSourceSignal > lastSignalRef.current) {
+      lastSignalRef.current = addSourceSignal;
+      setEditingSource(null);
+      setSourceModalOpen(true);
+    }
+  }, [addSourceSignal]);
+
   const analytics = useMemo(
     () => computeCapitalPoolAnalytics(items, capital, todayISO),
     [items, capital, todayISO],
   );
 
-  // Default first forecast month open
+  // Default first forecast month open when Capital Pool expands
   const activeExpandedMonth =
-    expandedMonth ?? analytics.forecastMonths[0]?.month ?? null;
+    expandedMonth ?? analytics.forecastMonths3M[0]?.month ?? null;
 
   function handleSaveSource(source: CapitalSource) {
     const exists = capital.sources.some((s) => s.id === source.id);
@@ -86,6 +92,7 @@ export function CapitalPoolView({
     });
     setSourceModalOpen(false);
     setEditingSource(null);
+    setRaisedExpanded(true);
   }
 
   function handleDeleteSource(sourceId: string) {
@@ -148,70 +155,294 @@ export function CapitalPoolView({
   }
 
   const spreadPct = analytics.avgLendingMonthlyRate - analytics.avgBorrowingMonthlyRate;
+  const currentMonthKey = todayISO.slice(0, 7);
 
   return (
     <div className="space-y-3.5 pb-12">
-      {/* Header */}
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={onBack}
-            className="inline-flex h-8 w-8 items-center justify-center rounded-xl border border-border-subtle bg-surface text-ink-secondary transition hover:border-border-strong hover:text-ink"
-            aria-label="Back to home"
-          >
-            <ArrowLeft className="h-4 w-4" />
-          </button>
-          <div>
-            <h1 className="text-base font-extrabold tracking-tight text-ink">Capital Pool</h1>
-            <p className="text-[11px] text-ink-muted">
-              Funding, monthly P&L &amp; pool forecast
-            </p>
-          </div>
+      {/* BLOCK 1: CAPITAL (Capital Raised + Capital Pool) */}
+      <section className="overflow-hidden rounded-2xl border border-border-subtle bg-surface shadow-[0_1px_2px_rgba(20,32,27,0.04)]">
+        <div className="flex items-center justify-between border-b border-border-subtle bg-canvas/40 px-3.5 py-2">
+          <h2 className="text-[11px] font-bold uppercase tracking-wide text-ink-muted">
+            Capital
+          </h2>
+          {analytics.activeRaised > 0 && (
+            <span className="text-[10px] font-medium text-ink-muted tabular-nums">
+              {Math.round(analytics.capitalUtilizationPct)}% deployed · spread{' '}
+              <strong className={spreadPct >= 0 ? 'text-jade' : 'text-rose-accent'}>
+                {formatPercent(analytics.avgLendingMonthlyRate)}
+              </strong>
+              /{formatPercent(analytics.avgBorrowingMonthlyRate)}
+            </span>
+          )}
         </div>
 
-        <button
-          type="button"
-          onClick={() => {
-            setEditingSource(null);
-            setSourceModalOpen(true);
-          }}
-          className="inline-flex h-8 items-center gap-1 rounded-xl bg-jade px-2.5 text-[11px] font-semibold text-white hover:bg-jade-hover active:scale-[0.98]"
-        >
-          <Plus className="h-3.5 w-3.5" /> Capital
-        </button>
-      </div>
+        {/* 1a. Capital Raised (expandable -> all sources, compact/narrow rows) */}
+        <div>
+          <button
+            type="button"
+            onClick={() => setRaisedExpanded((prev) => !prev)}
+            aria-expanded={raisedExpanded}
+            className="flex w-full items-center justify-between gap-2 px-3.5 py-3 text-left transition hover:bg-surface-muted/40"
+          >
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5">
+                <span className="text-xs font-bold text-ink">Capital Raised</span>
+                <span className="rounded-full bg-surface-muted px-1.5 py-px text-[9px] font-semibold text-ink-secondary tabular-nums">
+                  {capital.sources.length}{' '}
+                  {capital.sources.length === 1 ? 'source' : 'sources'}
+                </span>
+              </div>
+              <div className="mt-0.5 text-[10px] text-ink-muted tabular-nums">
+                {capital.sources.length === 0 ? (
+                  'Tap + Capital to add where you raised funds'
+                ) : (
+                  <>
+                    {analytics.monthlyInterestObligation > 0 && (
+                      <span className="font-medium text-rose-accent">
+                        {formatCurrency(analytics.monthlyInterestObligation, currencySymbol)}/mo int
+                      </span>
+                    )}
+                    {analytics.monthlyInterestObligation > 0 && analytics.totalRepaid > 0 && ' · '}
+                    {analytics.totalRepaid > 0 && (
+                      <span>Repaid {formatCurrency(analytics.totalRepaid, currencySymbol)}</span>
+                    )}
+                    {analytics.monthlyInterestObligation <= 0 && analytics.totalRepaid <= 0 && (
+                      <span>0% own capital</span>
+                    )}
+                  </>
+                )}
+              </div>
+            </div>
 
-      {/* Hero Summary */}
-      <section className="overflow-hidden rounded-2xl border border-border-subtle bg-surface shadow-[0_1px_2px_rgba(20,32,27,0.04)]">
-        <div className="p-3.5">
-          <div className="flex flex-wrap items-start justify-between gap-2 tabular-nums">
-            <div>
-              <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wide text-ink-muted">
-                <Wallet className="h-3 w-3 text-jade" />
-                Available Cash (Ready to Lend)
+            <div className="flex shrink-0 items-center gap-2 tabular-nums">
+              <div className="text-right">
+                <div className="text-lg font-extrabold tracking-tight text-ink">
+                  {formatCurrency(analytics.activeRaised, currencySymbol)}
+                </div>
+                {analytics.totalRepaid > 0 && (
+                  <div className="text-[9px] text-ink-muted">
+                    of {formatCurrency(analytics.totalRaised, currencySymbol)}
+                  </div>
+                )}
               </div>
-              <div
-                className={`mt-1 text-2xl font-extrabold tracking-tight ${
-                  analytics.availableCash < 0 ? 'text-rose-accent' : 'text-ink'
+              <ChevronDown
+                className={`h-4 w-4 text-ink-muted transition-transform duration-200 ${
+                  raisedExpanded ? 'rotate-180 text-ink' : ''
                 }`}
-              >
-                {formatCurrency(analytics.availableCash, currencySymbol)}
-              </div>
+              />
+            </div>
+          </button>
+
+          {raisedExpanded && (
+            <div className="border-t border-border-subtle bg-canvas/45 px-3 py-2.5">
               {capital.sources.length === 0 ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEditingSource(null);
-                    setSourceModalOpen(true);
-                  }}
-                  className="mt-1 text-[11px] font-semibold text-jade hover:underline"
-                >
-                  + Add where you raised capital from to see exact cash in hand
-                </button>
-              ) : analytics.planCapacities.length > 0 ? (
-                <div className="mt-1.5 flex flex-wrap items-center gap-1 text-[10px] text-ink-secondary">
-                  <span className="font-medium text-ink-muted">Can fund:</span>
+                <div className="py-3 text-center">
+                  <p className="text-[11px] text-ink-muted">
+                    No capital sources recorded yet.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingSource(null);
+                      setSourceModalOpen(true);
+                    }}
+                    className="mt-2 inline-flex items-center gap-1 rounded-lg bg-jade px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-jade-hover"
+                  >
+                    <Plus className="h-3 w-3" /> Add Capital Source
+                  </button>
+                </div>
+              ) : (
+                <div className="space-y-1.5">
+                  {capital.sources.map((src) => {
+                    const repaid = getSourceRepaidAmount(src);
+                    const remaining = Math.max(0, src.amount - repaid);
+                    const repaidPct = src.amount > 0 ? Math.min(100, (repaid / src.amount) * 100) : 0;
+                    const monthlyInt = remaining * (src.monthlyRate / 100);
+                    const isFullyRepaid = remaining <= 0.01;
+
+                    return (
+                      <div
+                        key={src.id}
+                        className="rounded-xl border border-border-subtle bg-surface px-2.5 py-2"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-1">
+                              <span className="truncate text-xs font-bold text-ink">
+                                {src.name}
+                              </span>
+                              <span className="rounded-full bg-surface-muted px-1.5 py-px text-[9px] font-semibold text-ink-secondary tabular-nums">
+                                {src.monthlyRate > 0
+                                  ? `${formatPercent(src.monthlyRate)}/mo`
+                                  : '0%'}
+                              </span>
+                              {isFullyRepaid && (
+                                <span className="rounded-full bg-jade-soft px-1.5 py-px text-[9px] font-semibold text-jade">
+                                  Repaid
+                                </span>
+                              )}
+                            </div>
+                            <div className="mt-0.5 text-[10px] text-ink-muted tabular-nums">
+                              {formatDisplayDate(src.dateRaised, { omitYear: true })}
+                              {src.dueDate &&
+                                ` → Due ${formatDisplayDate(src.dueDate, { omitYear: true })}`}
+                              {!isFullyRepaid && monthlyInt > 0 && (
+                                <span className="text-rose-accent">
+                                  {' '}
+                                  · {formatCurrency(monthlyInt, currencySymbol)}/mo
+                                </span>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="shrink-0 text-right tabular-nums">
+                            <div className="text-xs font-extrabold text-ink">
+                              {formatCurrency(remaining, currencySymbol)}
+                            </div>
+                            {repaid > 0 && (
+                              <div className="text-[9px] text-ink-muted">
+                                of {formatCurrency(src.amount, currencySymbol)}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+
+                        {repaid > 0 && (
+                          <div className="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-surface-muted">
+                            <div
+                              className="h-full rounded-full bg-jade"
+                              style={{ width: `${repaidPct}%` }}
+                            />
+                          </div>
+                        )}
+
+                        {src.notes && (
+                          <p className="mt-1 text-[10px] italic text-ink-muted">{src.notes}</p>
+                        )}
+
+                        {src.repayments.length > 0 && (
+                          <ul className="mt-1.5 space-y-1 border-t border-border-subtle/60 pt-1.5">
+                            {src.repayments.map((rep) => (
+                              <li
+                                key={rep.id}
+                                className="flex items-center justify-between gap-2 text-[10px] text-ink-secondary tabular-nums"
+                              >
+                                <span className="truncate">
+                                  Repaid{' '}
+                                  <strong className="text-ink">
+                                    {formatCurrency(rep.amount, currencySymbol)}
+                                  </strong>{' '}
+                                  · {formatDisplayDate(rep.date, { omitYear: true })}
+                                  {rep.note ? ` · ${rep.note}` : ''}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteRepayment(src.id, rep.id)}
+                                  className="rounded p-0.5 text-ink-muted hover:bg-rose-soft hover:text-rose-accent"
+                                  title="Delete repayment"
+                                >
+                                  <Trash2 className="h-2.5 w-2.5" />
+                                </button>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+
+                        <div className="mt-1.5 flex items-center justify-between gap-1 border-t border-border-subtle/60 pt-1.5">
+                          <div className="flex items-center gap-1">
+                            {!isFullyRepaid && (
+                              <button
+                                type="button"
+                                onClick={() => setRepaySource(src)}
+                                className="rounded-md bg-jade-soft px-2 py-0.5 text-[10px] font-semibold text-jade hover:bg-jade hover:text-white"
+                              >
+                                + Repay
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingSource(src);
+                                setSourceModalOpen(true);
+                              }}
+                              className="inline-flex items-center gap-0.5 rounded-md border border-border-subtle bg-surface px-1.5 py-0.5 text-[10px] font-medium text-ink-secondary hover:text-ink"
+                            >
+                              <Edit3 className="h-2.5 w-2.5" /> Edit
+                            </button>
+                          </div>
+
+                          {confirmDeleteSourceId === src.id ? (
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteSource(src.id)}
+                                className="rounded-md bg-rose-accent px-1.5 py-0.5 text-[9px] font-semibold text-white"
+                              >
+                                Delete?
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteSourceId(null)}
+                                className="rounded-md border border-border-subtle px-1.5 py-0.5 text-[9px] text-ink-secondary"
+                              >
+                                No
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteSourceId(src.id)}
+                              className="rounded-md p-1 text-ink-muted hover:bg-rose-soft hover:text-rose-accent"
+                              title="Delete capital source"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+
+                  <div className="pt-1 text-center">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingSource(null);
+                        setSourceModalOpen(true);
+                      }}
+                      className="inline-flex items-center gap-1 text-[10px] font-semibold text-jade hover:underline"
+                    >
+                      <Plus className="h-3 w-3" /> Add capital source
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* 1b. Capital Pool (Cash in hand -> expandable 3-month M/W/D forecast) */}
+        <div className="border-t border-border-subtle">
+          <button
+            type="button"
+            onClick={() => setPoolExpanded((prev) => !prev)}
+            aria-expanded={poolExpanded}
+            className="flex w-full items-center justify-between gap-2 px-3.5 py-3 text-left transition hover:bg-surface-muted/40"
+          >
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5">
+                <Wallet className="h-3.5 w-3.5 shrink-0 text-jade" />
+                <span className="text-xs font-bold text-ink">Capital Pool</span>
+                <span className="text-[10px] text-ink-muted">· Cash in hand</span>
+              </div>
+              <div className="mt-0.5 text-[10px] text-ink-muted tabular-nums">
+                Lent {formatCurrency(analytics.totalLent, currencySymbol)} · Collected{' '}
+                {formatCurrency(analytics.totalCollected, currencySymbol)} · Out{' '}
+                {formatCurrency(analytics.totalPrincipalOutstanding, currencySymbol)} P
+              </div>
+              {analytics.planCapacities.length > 0 && (
+                <div className="mt-1 flex flex-wrap items-center gap-1 text-[9px] tabular-nums">
+                  <span className="text-ink-muted">Can fund:</span>
                   {analytics.planCapacities.slice(0, 3).map((p) => (
                     <span
                       key={p.amount}
@@ -221,106 +452,242 @@ export function CapitalPoolView({
                     </span>
                   ))}
                 </div>
-              ) : (
-                <div className="mt-1 text-[10px] text-ink-muted">
-                  {analytics.availableCash < 0
-                    ? 'Lent exceeds recorded capital + collections.'
-                    : 'Below minimum ₹10k loan plan.'}
-                </div>
               )}
             </div>
 
-            <div className="text-right text-[11px]">
-              <div className="text-[10px] font-bold uppercase tracking-wide text-ink-muted">
-                Net Earnings
+            <div className="flex shrink-0 items-center gap-2 tabular-nums">
+              <div className="text-right">
+                <div
+                  className={`text-lg font-extrabold tracking-tight ${
+                    analytics.availableCash < 0 ? 'text-rose-accent' : 'text-ink'
+                  }`}
+                >
+                  {formatCurrency(analytics.availableCash, currencySymbol)}
+                </div>
+                <div className="text-[9px] font-medium text-ink-muted">
+                  3-mo forecast
+                </div>
               </div>
-              <div
-                className={`mt-0.5 text-lg font-extrabold ${
-                  analytics.netProfitToDate >= 0 ? 'text-jade' : 'text-rose-accent'
+              <ChevronDown
+                className={`h-4 w-4 text-ink-muted transition-transform duration-200 ${
+                  poolExpanded ? 'rotate-180 text-ink' : ''
                 }`}
-              >
-                {analytics.netProfitToDate >= 0 ? '+' : ''}
-                {formatCurrency(analytics.netProfitToDate, currencySymbol)}
-              </div>
-              <div className="text-[10px] text-ink-muted">
-                Spread:{' '}
-                <strong className={spreadPct >= 0 ? 'text-jade' : 'text-rose-accent'}>
-                  {formatPercent(analytics.avgLendingMonthlyRate)}
-                </strong>{' '}
-                vs {formatPercent(analytics.avgBorrowingMonthlyRate)}/mo
-              </div>
+              />
             </div>
-          </div>
+          </button>
 
-          <div className="mt-3 grid grid-cols-2 gap-2 border-t border-border-subtle pt-3 text-[11px] tabular-nums sm:grid-cols-4">
-            <div className="rounded-xl bg-canvas px-2.5 py-2">
-              <div className="text-[9px] font-bold uppercase text-ink-muted">Capital Raised</div>
-              <div className="mt-0.5 font-bold text-ink">
-                {formatCurrency(analytics.activeRaised, currencySymbol)}
-              </div>
-              {analytics.totalRepaid > 0 && (
-                <div className="text-[9px] text-ink-muted">
-                  Repaid {formatCurrency(analytics.totalRepaid, currencySymbol)}
+          {poolExpanded && (
+            <div className="divide-y divide-border-subtle border-t border-border-subtle bg-canvas/45">
+              {analytics.forecastMonths3M.length === 0 ? (
+                <div className="px-4 py-6 text-center text-[11px] text-ink-muted">
+                  No active installments or scheduled interest in the next 3 months.
                 </div>
-              )}
-              {analytics.monthlyInterestObligation > 0 && (
-                <div className="text-[9px] text-rose-accent">
-                  {formatCurrency(analytics.monthlyInterestObligation, currencySymbol)}/mo int
-                </div>
-              )}
-            </div>
+              ) : (
+                analytics.forecastMonths3M.map((month) => {
+                  const isMOpen = activeExpandedMonth === month.month;
+                  return (
+                    <div key={month.month}>
+                      {/* Month Row */}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setExpandedMonth(isMOpen ? '' : month.month);
+                          setExpandedWeek(null);
+                        }}
+                        className="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left transition hover:bg-surface-muted/40"
+                      >
+                        <div className="flex min-w-0 items-center gap-2">
+                          {isMOpen ? (
+                            <ChevronDown className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
+                          ) : (
+                            <ChevronRight className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
+                          )}
+                          <div>
+                            <div className="flex items-center gap-1.5 text-xs font-bold text-ink">
+                              <span>{month.label}</span>
+                              {month.hasMaturity && (
+                                <span className="rounded-full bg-amber-soft px-1.5 py-px text-[9px] font-bold text-amber-accent">
+                                  Maturity
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[10px] text-ink-muted tabular-nums">
+                              +{formatCurrency(month.expectedCollection, currencySymbol)} in
+                              {month.capitalInterestOut > 0 && (
+                                <span className="text-rose-accent">
+                                  {' '}
+                                  · −{formatCurrency(month.capitalInterestOut, currencySymbol)} int
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        </div>
 
-            <div className="rounded-xl bg-canvas px-2.5 py-2">
-              <div className="text-[9px] font-bold uppercase text-ink-muted">Total Lent</div>
-              <div className="mt-0.5 font-bold text-ink">
-                {formatCurrency(analytics.totalLent, currencySymbol)}
-              </div>
-              <div className="text-[9px] text-ink-muted">
-                Out: {formatCurrency(analytics.totalPrincipalOutstanding, currencySymbol)} P
-              </div>
-              {analytics.activeRaised > 0 && (
-                <div className="text-[9px] text-ink-secondary">
-                  {Math.round(analytics.capitalUtilizationPct)}% deployed
-                </div>
+                        <div className="text-right tabular-nums">
+                          <div
+                            className={`text-xs font-extrabold ${
+                              month.endingPool < 0 ? 'text-rose-accent' : 'text-ink'
+                            }`}
+                          >
+                            {formatCurrency(month.endingPool, currencySymbol)}
+                          </div>
+                          <div
+                            className={`text-[9px] font-semibold ${
+                              month.netChange >= 0 ? 'text-jade' : 'text-rose-accent'
+                            }`}
+                          >
+                            {month.netChange >= 0 ? '+' : ''}
+                            {formatCurrency(month.netChange, currencySymbol)} net
+                          </div>
+                        </div>
+                      </button>
+
+                      {/* Weeks inside Month */}
+                      {isMOpen && (
+                        <div className="divide-y divide-border-subtle border-t border-border-subtle bg-surface/60">
+                          {month.weeks.map((wk) => {
+                            const isWOpen = expandedWeek === wk.key;
+                            return (
+                              <div key={wk.key}>
+                                <button
+                                  type="button"
+                                  onClick={() => setExpandedWeek(isWOpen ? null : wk.key)}
+                                  className="flex w-full items-center justify-between gap-2 px-4 py-2 text-left transition hover:bg-surface-muted/40"
+                                >
+                                  <div className="flex min-w-0 items-center gap-1.5">
+                                    {isWOpen ? (
+                                      <ChevronDown className="h-3 w-3 shrink-0 text-ink-muted" />
+                                    ) : (
+                                      <ChevronRight className="h-3 w-3 shrink-0 text-ink-muted" />
+                                    )}
+                                    <div className="min-w-0">
+                                      <div className="flex items-center gap-1.5 text-[11px] font-semibold text-ink">
+                                        <span className="truncate">{wk.label}</span>
+                                        {wk.hasMaturity && (
+                                          <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-accent" />
+                                        )}
+                                      </div>
+                                      <div className="text-[9px] text-ink-muted tabular-nums">
+                                        +{formatCurrency(wk.expectedCollection, currencySymbol)} (P{' '}
+                                        {formatCurrency(wk.expectedPrincipal, currencySymbol)} · I{' '}
+                                        {formatCurrency(wk.expectedInterest, currencySymbol)})
+                                        {wk.capitalInterestOut > 0 && (
+                                          <span className="text-rose-accent">
+                                            {' '}
+                                            · −{formatCurrency(wk.capitalInterestOut, currencySymbol)}{' '}
+                                            int
+                                          </span>
+                                        )}
+                                      </div>
+                                    </div>
+                                  </div>
+
+                                  <div className="shrink-0 text-right tabular-nums">
+                                    <div className="text-[11px] font-bold text-ink">
+                                      {formatCurrency(wk.endingPool, currencySymbol)}
+                                    </div>
+                                    <div
+                                      className={`text-[9px] font-semibold ${
+                                        wk.netChange >= 0 ? 'text-jade' : 'text-rose-accent'
+                                      }`}
+                                    >
+                                      {wk.netChange >= 0 ? '+' : ''}
+                                      {formatCurrency(wk.netChange, currencySymbol)}
+                                    </div>
+                                  </div>
+                                </button>
+
+                                {/* Days inside Week */}
+                                {isWOpen && (
+                                  <ul className="divide-y divide-border-subtle/70 border-t border-border-subtle/70 bg-surface">
+                                    {wk.days.map((day) => (
+                                      <li
+                                        key={day.date}
+                                        className="flex items-start justify-between gap-2 px-5 py-1.5 text-[10px] tabular-nums"
+                                      >
+                                        <div className="min-w-0 flex-1">
+                                          <div className="flex flex-wrap items-center gap-1.5">
+                                            <span className="font-semibold text-ink">
+                                              {formatDisplayDate(day.date, { omitYear: true })}
+                                            </span>
+                                            <span className="text-[9px] text-ink-muted">
+                                              {day.date === todayISO
+                                                ? 'Today (remaining)'
+                                                : formatWeekday(day.date)}
+                                            </span>
+                                            {day.loanCount > 0 && (
+                                              <span className="rounded bg-jade-soft px-1 py-px text-[9px] font-semibold text-jade">
+                                                {day.loanCount}{' '}
+                                                {day.loanCount === 1 ? 'loan' : 'loans'}
+                                              </span>
+                                            )}
+                                          </div>
+                                          {day.loanBreakdown.length > 0 && (
+                                            <div className="mt-0.5 truncate text-[9px] text-ink-muted">
+                                              {day.loanBreakdown
+                                                .slice(0, 4)
+                                                .map(
+                                                  (b) =>
+                                                    `${b.borrowerName.split(' ')[0]} ${formatCurrency(b.amount, currencySymbol)}`,
+                                                )
+                                                .join(' · ')}
+                                              {day.loanBreakdown.length > 4 &&
+                                                ` +${day.loanBreakdown.length - 4} more`}
+                                            </div>
+                                          )}
+                                          {day.interestBreakdown.map((it) => (
+                                            <div
+                                              key={`${it.sourceId}-${it.date}`}
+                                              className="mt-0.5 text-[9px] font-medium text-rose-accent"
+                                            >
+                                              Interest due: {it.sourceName} (−
+                                              {formatCurrency(it.amount, currencySymbol)})
+                                            </div>
+                                          ))}
+                                          {day.maturingSources.map((ms) => (
+                                            <div
+                                              key={`mat-${ms.sourceId}`}
+                                              className="mt-0.5 text-[9px] font-semibold text-amber-accent"
+                                            >
+                                              Maturity: {ms.name} (
+                                              {formatCurrency(ms.remaining, currencySymbol)})
+                                            </div>
+                                          ))}
+                                        </div>
+
+                                        <div className="shrink-0 text-right">
+                                          <div className="font-bold text-ink">
+                                            {formatCurrency(day.projectedPool, currencySymbol)}
+                                          </div>
+                                          {day.expectedCollection > 0 && (
+                                            <div className="text-[9px] font-semibold text-jade">
+                                              +{formatCurrency(day.expectedCollection, currencySymbol)}
+                                            </div>
+                                          )}
+                                          {day.capitalInterestOut > 0 && (
+                                            <div className="text-[9px] font-semibold text-rose-accent">
+                                              −{formatCurrency(day.capitalInterestOut, currencySymbol)}
+                                            </div>
+                                          )}
+                                        </div>
+                                      </li>
+                                    ))}
+                                  </ul>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
               )}
             </div>
-
-            <div className="rounded-xl bg-canvas px-2.5 py-2">
-              <div className="text-[9px] font-bold uppercase text-ink-muted">Collected</div>
-              <div className="mt-0.5 font-bold text-ink">
-                {formatCurrency(analytics.totalCollected, currencySymbol)}
-              </div>
-              <div className="text-[9px] text-ink-muted">
-                P {formatCurrency(analytics.totalPrincipalCollected, currencySymbol)}
-              </div>
-              <div className="text-[9px] font-semibold text-jade">
-                I {formatCurrency(analytics.totalInterestCollected, currencySymbol)}
-              </div>
-            </div>
-
-            <div className="rounded-xl bg-canvas px-2.5 py-2">
-              <div className="text-[9px] font-bold uppercase text-ink-muted">
-                Expenses &amp; Waived
-              </div>
-              <div className="mt-0.5 font-bold text-rose-accent">
-                {formatCurrency(analytics.totalExpensesToDate + analytics.totalWaived, currencySymbol)}
-              </div>
-              <div className="text-[9px] text-ink-muted">
-                Int {formatCurrency(analytics.totalInterestExpenseToDate, currencySymbol)}
-                {analytics.totalManualExpensesToDate > 0
-                  ? ` · Ops ${formatCurrency(analytics.totalManualExpensesToDate, currencySymbol)}`
-                  : ''}
-              </div>
-              {analytics.totalWaived > 0 && (
-                <div className="text-[9px] text-amber-accent">
-                  Waived {formatCurrency(analytics.totalWaived, currencySymbol)}
-                </div>
-              )}
-            </div>
-          </div>
+          )}
         </div>
 
-        {/* Upcoming Maturities / Next Interest Payment Reminders */}
+        {/* Upcoming Reminders Strip */}
         {(analytics.upcomingMaturities.length > 0 || analytics.upcomingInterest.length > 0) && (
           <div className="flex flex-wrap gap-1.5 border-t border-border-subtle bg-canvas/50 px-3.5 py-2 text-[10px] tabular-nums">
             {analytics.upcomingMaturities.slice(0, 3).map((m) => (
@@ -344,7 +711,7 @@ export function CapitalPoolView({
             {analytics.upcomingInterest.slice(0, 3).map((it) => (
               <span
                 key={`int-${it.sourceId}`}
-                className="inline-flex items-center gap-1 rounded-full bg-surface px-2 py-0.5 font-medium text-ink-secondary border border-border-subtle"
+                className="inline-flex items-center gap-1 rounded-full border border-border-subtle bg-surface px-2 py-0.5 font-medium text-ink-secondary"
               >
                 <CalendarClock className="h-3 w-3 text-ink-muted" />
                 {it.sourceName} int: {formatCurrency(it.amount, currencySymbol)} on{' '}
@@ -355,620 +722,203 @@ export function CapitalPoolView({
         )}
       </section>
 
-      {/* Tabs */}
-      <div className="flex items-center gap-1 overflow-x-auto pb-0.5 soft-scroll">
-        {(
-          [
-            ['forecast', 'Forecast'],
-            ['pnl', 'Monthly P&L'],
-            ['sources', `Capital (${capital.sources.length})`],
-            ['expenses', `Expenses (${capital.expenses.length})`],
-          ] as Array<[CapitalTab, string]>
-        ).map(([key, label]) => (
+      {/* BLOCK 2: P&L (Defined-loan totals + 3-month expected breakdown) */}
+      <section className="overflow-hidden rounded-2xl border border-border-subtle bg-surface shadow-[0_1px_2px_rgba(20,32,27,0.04)]">
+        <div className="flex items-center justify-between border-b border-border-subtle bg-canvas/40 px-3.5 py-2">
+          <h2 className="text-[11px] font-bold uppercase tracking-wide text-ink-muted">
+            P&amp;L · Defined Loans
+          </h2>
           <button
-            key={key}
             type="button"
-            onClick={() => setTab(key)}
-            className={`shrink-0 rounded-lg px-3 py-1.5 text-[11px] font-semibold transition ${
-              tab === key
-                ? 'bg-ink text-white'
-                : 'border border-border-subtle bg-surface text-ink-secondary hover:text-ink'
-            }`}
+            onClick={() => setExpenseModalOpen(true)}
+            className="inline-flex items-center gap-1 rounded-md border border-border-subtle bg-surface px-2 py-0.5 text-[10px] font-semibold text-ink-secondary hover:border-jade hover:text-jade"
           >
-            {label}
+            <Plus className="h-2.5 w-2.5" /> Expense
           </button>
-        ))}
-      </div>
+        </div>
 
-      {/* TAB 1: Forecast (Month -> Week -> Day) */}
-      {tab === 'forecast' && (
-        <section className="space-y-2">
-          <div className="flex items-center justify-between px-0.5">
-            <h2 className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-ink-muted">
-              <TrendingUp className="h-3.5 w-3.5 text-jade" />
-              Future Pool Predictions (Active Loans)
-            </h2>
-            <span className="text-[10px] text-ink-muted">Tap month → week → day</span>
+        {/* Overall Defined-Loan Expected Profit & Net Earnings */}
+        <div className="grid grid-cols-2 divide-x divide-border-subtle border-b border-border-subtle px-1 py-3 tabular-nums">
+          <div className="px-3">
+            <div className="text-[10px] font-bold uppercase tracking-wide text-ink-muted">
+              Gross Profit
+            </div>
+            <div className="mt-0.5 text-lg font-extrabold tracking-tight text-jade sm:text-xl">
+              {formatCurrency(analytics.totalExpectedGrossProfit, currencySymbol)}
+            </div>
+            <div className="text-[10px] text-ink-muted">
+              Total from defined loans
+            </div>
           </div>
 
-          {analytics.forecastMonths.length === 0 ? (
-            <div className="rounded-2xl border border-dashed border-border-strong bg-surface/80 px-5 py-10 text-center text-xs text-ink-muted">
-              No active future installments or scheduled interest payments to forecast yet.
+          <div className="px-3">
+            <div className="text-[10px] font-bold uppercase tracking-wide text-ink-muted">
+              Net Earnings
             </div>
-          ) : (
-            <div className="space-y-2">
-              {analytics.forecastMonths.map((month) => {
-                const isMOpen = activeExpandedMonth === month.month;
-                return (
-                  <div
-                    key={month.month}
-                    className="overflow-hidden rounded-2xl border border-border-subtle bg-surface"
-                  >
-                    {/* Month Row */}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setExpandedMonth(isMOpen ? '' : month.month);
-                        setExpandedWeek(null);
-                      }}
-                      className="flex w-full items-center justify-between gap-2 px-3.5 py-3 text-left transition hover:bg-surface-muted/40"
-                    >
-                      <div className="flex min-w-0 items-center gap-2">
-                        {isMOpen ? (
-                          <ChevronDown className="h-4 w-4 shrink-0 text-ink-muted" />
-                        ) : (
-                          <ChevronRight className="h-4 w-4 shrink-0 text-ink-muted" />
-                        )}
-                        <div>
-                          <div className="flex items-center gap-1.5 text-sm font-bold text-ink">
-                            <span>{month.label}</span>
-                            {month.hasMaturity && (
-                              <span className="rounded-full bg-amber-soft px-1.5 py-px text-[9px] font-bold text-amber-accent">
-                                Maturity
-                              </span>
-                            )}
-                          </div>
-                          <div className="text-[10px] text-ink-muted tabular-nums">
-                            +{formatCurrency(month.expectedCollection, currencySymbol)} in
-                            {month.capitalInterestOut > 0 && (
-                              <span className="text-rose-accent">
-                                {' '}
-                                · −{formatCurrency(month.capitalInterestOut, currencySymbol)} int
-                              </span>
-                            )}
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="text-right tabular-nums">
-                        <div
-                          className={`text-sm font-extrabold ${
-                            month.endingPool < 0 ? 'text-rose-accent' : 'text-ink'
-                          }`}
-                        >
-                          {formatCurrency(month.endingPool, currencySymbol)}
-                        </div>
-                        <div
-                          className={`text-[10px] font-semibold ${
-                            month.netChange >= 0 ? 'text-jade' : 'text-rose-accent'
-                          }`}
-                        >
-                          {month.netChange >= 0 ? '+' : ''}
-                          {formatCurrency(month.netChange, currencySymbol)} net
-                        </div>
-                      </div>
-                    </button>
-
-                    {/* Weeks inside Month */}
-                    {isMOpen && (
-                      <div className="divide-y divide-border-subtle border-t border-border-subtle bg-canvas/40">
-                        {month.weeks.map((wk) => {
-                          const isWOpen = expandedWeek === wk.key;
-                          return (
-                            <div key={wk.key}>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setExpandedWeek(isWOpen ? null : wk.key)
-                                }
-                                className="flex w-full items-center justify-between gap-2 px-4 py-2.5 text-left transition hover:bg-surface-muted/40"
-                              >
-                                <div className="flex min-w-0 items-center gap-2">
-                                  {isWOpen ? (
-                                    <ChevronDown className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
-                                  ) : (
-                                    <ChevronRight className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
-                                  )}
-                                  <div className="min-w-0">
-                                    <div className="flex items-center gap-1.5 text-xs font-semibold text-ink">
-                                      <span className="truncate">{wk.label}</span>
-                                      {wk.hasMaturity && (
-                                        <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-accent" />
-                                      )}
-                                    </div>
-                                    <div className="text-[10px] text-ink-muted tabular-nums">
-                                      +{formatCurrency(wk.expectedCollection, currencySymbol)} (P{' '}
-                                      {formatCurrency(wk.expectedPrincipal, currencySymbol)} · I{' '}
-                                      {formatCurrency(wk.expectedInterest, currencySymbol)})
-                                      {wk.capitalInterestOut > 0 && (
-                                        <span className="text-rose-accent">
-                                          {' '}
-                                          · −{formatCurrency(wk.capitalInterestOut, currencySymbol)}{' '}
-                                          int
-                                        </span>
-                                      )}
-                                    </div>
-                                  </div>
-                                </div>
-
-                                <div className="shrink-0 text-right tabular-nums">
-                                  <div className="text-xs font-bold text-ink">
-                                    {formatCurrency(wk.endingPool, currencySymbol)}
-                                  </div>
-                                  <div
-                                    className={`text-[9px] font-semibold ${
-                                      wk.netChange >= 0 ? 'text-jade' : 'text-rose-accent'
-                                    }`}
-                                  >
-                                    {wk.netChange >= 0 ? '+' : ''}
-                                    {formatCurrency(wk.netChange, currencySymbol)}
-                                  </div>
-                                </div>
-                              </button>
-
-                              {/* Days inside Week */}
-                              {isWOpen && (
-                                <ul className="divide-y divide-border-subtle/70 border-t border-border-subtle/70 bg-surface">
-                                  {wk.days.map((day) => (
-                                    <li
-                                      key={day.date}
-                                      className="flex items-start justify-between gap-2 px-5 py-2 text-[11px] tabular-nums"
-                                    >
-                                      <div className="min-w-0 flex-1">
-                                        <div className="flex flex-wrap items-center gap-1.5">
-                                          <span className="font-semibold text-ink">
-                                            {formatDisplayDate(day.date, { omitYear: true })}
-                                          </span>
-                                          <span className="text-[10px] text-ink-muted">
-                                            {day.date === todayISO
-                                              ? 'Today (remaining)'
-                                              : formatWeekday(day.date)}
-                                          </span>
-                                          {day.loanCount > 0 && (
-                                            <span className="rounded bg-jade-soft px-1 py-px text-[9px] font-semibold text-jade">
-                                              {day.loanCount} {day.loanCount === 1 ? 'loan' : 'loans'}
-                                            </span>
-                                          )}
-                                        </div>
-                                        {day.loanBreakdown.length > 0 && (
-                                          <div className="mt-0.5 truncate text-[10px] text-ink-muted">
-                                            {day.loanBreakdown
-                                              .slice(0, 4)
-                                              .map(
-                                                (b) =>
-                                                  `${b.borrowerName.split(' ')[0]} ${formatCurrency(b.amount, currencySymbol)}`,
-                                              )
-                                              .join(' · ')}
-                                            {day.loanBreakdown.length > 4 &&
-                                              ` +${day.loanBreakdown.length - 4} more`}
-                                          </div>
-                                        )}
-                                        {day.interestBreakdown.map((it) => (
-                                          <div
-                                            key={`${it.sourceId}-${it.date}`}
-                                            className="mt-0.5 text-[10px] font-medium text-rose-accent"
-                                          >
-                                            Interest due: {it.sourceName} (−
-                                            {formatCurrency(it.amount, currencySymbol)})
-                                          </div>
-                                        ))}
-                                        {day.maturingSources.map((ms) => (
-                                          <div
-                                            key={`mat-${ms.sourceId}`}
-                                            className="mt-0.5 text-[10px] font-semibold text-amber-accent"
-                                          >
-                                            Principal maturity: {ms.name} (
-                                            {formatCurrency(ms.remaining, currencySymbol)})
-                                          </div>
-                                        ))}
-                                      </div>
-
-                                      <div className="shrink-0 text-right">
-                                        <div className="font-bold text-ink">
-                                          {formatCurrency(day.projectedPool, currencySymbol)}
-                                        </div>
-                                        <div className="text-[10px] font-semibold text-jade">
-                                          {day.expectedCollection > 0
-                                            ? `+${formatCurrency(day.expectedCollection, currencySymbol)}`
-                                            : ''}
-                                        </div>
-                                        {day.capitalInterestOut > 0 && (
-                                          <div className="text-[10px] font-semibold text-rose-accent">
-                                            −{formatCurrency(day.capitalInterestOut, currencySymbol)}
-                                          </div>
-                                        )}
-                                      </div>
-                                    </li>
-                                  ))}
-                                </ul>
-                              )}
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
+            <div
+              className={`mt-0.5 text-lg font-extrabold tracking-tight sm:text-xl ${
+                analytics.totalExpectedNetEarnings >= 0 ? 'text-jade' : 'text-rose-accent'
+              }`}
+            >
+              {analytics.totalExpectedNetEarnings >= 0 ? '+' : ''}
+              {formatCurrency(analytics.totalExpectedNetEarnings, currencySymbol)}
             </div>
-          )}
-        </section>
-      )}
+            <div className="text-[10px] text-ink-muted">
+              Exp {formatCurrency(analytics.totalExpectedExpenses, currencySymbol)}
+              {analytics.totalWaived > 0 &&
+                ` · Waived ${formatCurrency(analytics.totalWaived, currencySymbol)}`}
+            </div>
+          </div>
+        </div>
 
-      {/* TAB 2: Monthly P&L */}
-      {tab === 'pnl' && (
-        <section className="space-y-2">
-          <p className="px-0.5 text-[11px] text-ink-muted">
-            Gross profit includes collected interest across active &amp; completed loans. Monthly
-            capital interest is booked in the month it falls due (e.g., raised 29 Dec → Jan, Feb,
-            Mar expense).
-          </p>
-
-          <div className="space-y-2">
-            {analytics.monthlyPnL.map((row) => {
-              const isOpen = expandedPnLMonth === row.month;
-              return (
-                <div
-                  key={row.month}
-                  className="overflow-hidden rounded-2xl border border-border-subtle bg-surface"
+        {/* 3 Monthly Rows (Current + Next 2 Months) */}
+        <div className="divide-y divide-border-subtle">
+          {analytics.expectedMonthlyPnL.map((row) => {
+            const isOpen = expandedPnLMonth === row.month;
+            return (
+              <div key={row.month}>
+                <button
+                  type="button"
+                  onClick={() => setExpandedPnLMonth(isOpen ? null : row.month)}
+                  aria-expanded={isOpen}
+                  className="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left transition hover:bg-surface-muted/40"
                 >
-                  <button
-                    type="button"
-                    onClick={() => setExpandedPnLMonth(isOpen ? null : row.month)}
-                    className="flex w-full items-center justify-between gap-2 px-3.5 py-3 text-left transition hover:bg-surface-muted/40"
-                  >
+                  <div className="flex min-w-0 items-center gap-2">
+                    <ChevronDown
+                      className={`h-3.5 w-3.5 shrink-0 text-ink-muted transition-transform duration-200 ${
+                        isOpen ? 'rotate-180 text-ink' : '-rotate-90'
+                      }`}
+                    />
                     <div className="min-w-0">
-                      <div className="flex items-center gap-1.5 text-sm font-bold text-ink">
+                      <div className="flex items-center gap-1.5 text-xs font-bold text-ink">
                         <span>{row.label}</span>
-                        {row.month === todayISO.slice(0, 7) && (
+                        {row.month === currentMonthKey && (
                           <span className="rounded-full bg-jade-soft px-1.5 py-px text-[9px] font-bold text-jade">
                             Current
                           </span>
                         )}
                       </div>
                       <div className="mt-0.5 text-[10px] text-ink-muted tabular-nums">
-                        Collected {formatCurrency(row.collectedTotal, currencySymbol)} · Lent{' '}
-                        {formatCurrency(row.lentTotal, currencySymbol)}
-                      </div>
-                    </div>
-
-                    <div className="text-right tabular-nums">
-                      <div
-                        className={`text-sm font-extrabold ${
-                          row.netEarnings >= 0 ? 'text-jade' : 'text-rose-accent'
-                        }`}
-                      >
-                        {row.netEarnings >= 0 ? '+' : ''}
-                        {formatCurrency(row.netEarnings, currencySymbol)}
-                      </div>
-                      <div className="text-[10px] text-ink-muted">Net earnings</div>
-                    </div>
-                  </button>
-
-                  <div className="grid grid-cols-3 divide-x divide-border-subtle border-t border-border-subtle bg-canvas/40 text-center text-[10px] tabular-nums">
-                    <div className="px-2 py-2">
-                      <div className="text-ink-muted">Gross Profit</div>
-                      <div className="mt-0.5 font-bold text-jade">
-                        +{formatCurrency(row.grossProfit, currencySymbol)}
-                      </div>
-                    </div>
-                    <div className="px-2 py-2">
-                      <div className="text-ink-muted">Expenses</div>
-                      <div className="mt-0.5 font-bold text-rose-accent">
-                        −{formatCurrency(row.totalExpenses, currencySymbol)}
-                      </div>
-                    </div>
-                    <div className="px-2 py-2">
-                      <div className="text-ink-muted">Waived</div>
-                      <div
-                        className={`mt-0.5 font-bold ${
-                          row.waivedLoss > 0 ? 'text-amber-accent' : 'text-ink-muted'
-                        }`}
-                      >
-                        {row.waivedLoss > 0
-                          ? `−${formatCurrency(row.waivedLoss, currencySymbol)}`
-                          : formatCurrency(0, currencySymbol)}
-                      </div>
-                    </div>
-                  </div>
-
-                  {isOpen && (
-                    <div className="space-y-1 border-t border-border-subtle bg-surface px-3.5 py-2.5 text-[11px] text-ink-secondary tabular-nums">
-                      <div className="flex justify-between">
-                        <span>Capital interest due</span>
+                        Gross{' '}
+                        <span className="font-semibold text-jade">
+                          {formatCurrency(row.grossProfit, currencySymbol)}
+                        </span>
+                        {' · '}
+                        Exp{' '}
                         <span className="font-semibold text-rose-accent">
-                          −{formatCurrency(row.capitalInterestExpense, currencySymbol)}
+                          {formatCurrency(row.totalExpenses, currencySymbol)}
                         </span>
-                      </div>
-                      {row.interestItems.map((it) => (
-                        <div
-                          key={`${it.sourceId}-${it.date}`}
-                          className="flex justify-between pl-3 text-[10px] text-ink-muted"
-                        >
-                          <span>
-                            {it.sourceName} ({formatPercent(it.rate)} on{' '}
-                            {formatCurrency(it.principalBase, currencySymbol)} ·{' '}
-                            {formatDisplayDate(it.date, { omitYear: true })})
-                          </span>
-                          <span>{formatCurrency(it.amount, currencySymbol)}</span>
-                        </div>
-                      ))}
-                      <div className="flex justify-between">
-                        <span>Manual / other expenses</span>
-                        <span className="font-semibold text-ink">
-                          −{formatCurrency(row.otherExpense, currencySymbol)}
-                        </span>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        </section>
-      )}
-
-      {/* TAB 3: Capital Sources & Repayments */}
-      {tab === 'sources' && (
-        <section className="space-y-2.5">
-          {capital.sources.length === 0 ? (
-            <div className="rounded-2xl border border-dashed border-border-strong bg-surface/80 px-5 py-10 text-center">
-              <p className="text-xs font-medium text-ink-muted">
-                No capital sources recorded yet. Add your own savings or borrowed capital to
-                automatically track monthly interest expenses and pool balance.
-              </p>
-              <button
-                type="button"
-                onClick={() => {
-                  setEditingSource(null);
-                  setSourceModalOpen(true);
-                }}
-                className="mt-3 inline-flex items-center gap-1 rounded-xl bg-jade px-3.5 py-2 text-xs font-semibold text-white hover:bg-jade-hover"
-              >
-                <Plus className="h-3.5 w-3.5" /> Add Capital Source
-              </button>
-            </div>
-          ) : (
-            capital.sources.map((src) => {
-              const repaid = getSourceRepaidAmount(src);
-              const remaining = Math.max(0, src.amount - repaid);
-              const repaidPct = src.amount > 0 ? Math.min(100, (repaid / src.amount) * 100) : 0;
-              const monthlyInt = remaining * (src.monthlyRate / 100);
-              const isFullyRepaid = remaining <= 0.01;
-
-              return (
-                <div
-                  key={src.id}
-                  className="overflow-hidden rounded-2xl border border-border-subtle bg-surface p-3.5"
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <h3 className="truncate text-sm font-bold text-ink">{src.name}</h3>
-                        <span className="rounded-full bg-surface-muted px-1.5 py-px text-[10px] font-semibold text-ink-secondary tabular-nums">
-                          {src.monthlyRate > 0 ? `${formatPercent(src.monthlyRate)}/mo` : '0% (Own)'}
-                        </span>
-                        {isFullyRepaid && (
-                          <span className="rounded-full bg-jade-soft px-1.5 py-px text-[10px] font-semibold text-jade">
-                            Repaid
-                          </span>
+                        {row.waivedLoss > 0 && (
+                          <>
+                            {' · '}
+                            <span className="text-amber-accent">
+                              Waived {formatCurrency(row.waivedLoss, currencySymbol)}
+                            </span>
+                          </>
                         )}
                       </div>
-                      <div className="mt-0.5 text-[11px] text-ink-muted tabular-nums">
-                        Raised {formatDisplayDate(src.dateRaised)}
-                        {src.dueDate && ` · Due ${formatDisplayDate(src.dueDate)}`}
-                      </div>
-                    </div>
-
-                    <div className="text-right tabular-nums">
-                      <div className="text-sm font-extrabold text-ink">
-                        {formatCurrency(remaining, currencySymbol)}
-                      </div>
-                      <div className="text-[10px] text-ink-muted">
-                        of {formatCurrency(src.amount, currencySymbol)}
-                      </div>
                     </div>
                   </div>
 
-                  {repaid > 0 && (
-                    <div className="mt-2">
-                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-surface-muted">
-                        <div
-                          className="h-full rounded-full bg-jade"
-                          style={{ width: `${repaidPct}%` }}
-                        />
-                      </div>
-                      <div className="mt-0.5 text-[10px] text-ink-muted tabular-nums">
-                        Repaid {formatCurrency(repaid, currencySymbol)} ({Math.round(repaidPct)}%)
-                      </div>
+                  <div className="shrink-0 text-right tabular-nums">
+                    <div
+                      className={`text-sm font-extrabold ${
+                        row.netEarnings >= 0 ? 'text-jade' : 'text-rose-accent'
+                      }`}
+                    >
+                      {row.netEarnings >= 0 ? '+' : ''}
+                      {formatCurrency(row.netEarnings, currencySymbol)}
                     </div>
-                  )}
+                    <div className="text-[9px] text-ink-muted">net</div>
+                  </div>
+                </button>
 
-                  {!isFullyRepaid && monthlyInt > 0 && (
-                    <div className="mt-2 text-[11px] text-ink-secondary tabular-nums">
-                      Monthly interest:{' '}
-                      <strong className="text-rose-accent">
-                        {formatCurrency(monthlyInt, currencySymbol)}/mo
-                      </strong>{' '}
-                      <span className="text-ink-muted">
-                        (billed on day {Number(src.dateRaised.slice(8, 10))} of each following month)
+                {isOpen && (
+                  <div className="space-y-1.5 border-t border-border-subtle/70 bg-canvas/50 px-4 py-2.5 text-[11px] text-ink-secondary tabular-nums">
+                    <div className="flex justify-between">
+                      <span>Expected gross profit</span>
+                      <span className="font-semibold text-jade">
+                        +{formatCurrency(row.grossProfit, currencySymbol)}
                       </span>
                     </div>
-                  )}
-
-                  {src.notes && (
-                    <p className="mt-1 text-[10px] italic text-ink-muted">{src.notes}</p>
-                  )}
-
-                  {src.repayments.length > 0 && (
-                    <ul className="mt-2 space-y-1 border-t border-border-subtle/70 pt-2">
-                      {src.repayments.map((rep) => (
-                        <li
-                          key={rep.id}
-                          className="flex items-center justify-between gap-2 rounded-lg bg-canvas px-2.5 py-1 text-[10px] tabular-nums"
-                        >
-                          <div className="min-w-0 truncate">
-                            <span className="font-semibold text-ink">
-                              Repaid {formatCurrency(rep.amount, currencySymbol)}
-                            </span>
-                            <span className="ml-1.5 text-ink-muted">
-                              {formatDisplayDate(rep.date, { omitYear: true })}
-                            </span>
-                            {rep.note && <span className="ml-1.5 text-ink-muted">· {rep.note}</span>}
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteRepayment(src.id, rep.id)}
-                            className="rounded p-0.5 text-ink-muted hover:bg-rose-soft hover:text-rose-accent"
-                            title="Delete repayment"
-                          >
-                            <Trash2 className="h-3 w-3" />
-                          </button>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-
-                  <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-border-subtle pt-2">
-                    <div className="flex items-center gap-1.5">
-                      {!isFullyRepaid && (
-                        <button
-                          type="button"
-                          onClick={() => setRepaySource(src)}
-                          className="rounded-lg bg-jade-soft px-2.5 py-1 text-[11px] font-semibold text-jade hover:bg-jade hover:text-white"
-                        >
-                          + Repay Principal
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setEditingSource(src);
-                          setSourceModalOpen(true);
-                        }}
-                        className="inline-flex items-center gap-1 rounded-lg border border-border-subtle bg-surface px-2.5 py-1 text-[11px] font-medium text-ink-secondary hover:text-ink"
-                      >
-                        <Edit3 className="h-3 w-3" /> Edit
-                      </button>
-                    </div>
-
-                    {confirmDeleteSourceId === src.id ? (
-                      <div className="flex items-center gap-1">
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteSource(src.id)}
-                          className="rounded-lg bg-rose-accent px-2 py-1 text-[10px] font-semibold text-white"
-                        >
-                          Delete?
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDeleteSourceId(null)}
-                          className="rounded-lg border border-border-subtle px-2 py-1 text-[10px] text-ink-secondary"
-                        >
-                          No
-                        </button>
+                    {(row.collectedInterest > 0 || row.scheduledInterest > 0) && (
+                      <div className="flex justify-between pl-3 text-[10px] text-ink-muted">
+                        <span>
+                          Collected {formatCurrency(row.collectedInterest, currencySymbol)} ·
+                          Scheduled {formatCurrency(row.scheduledInterest, currencySymbol)}
+                        </span>
                       </div>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDeleteSourceId(src.id)}
-                        className="rounded-lg border border-border-subtle p-1.5 text-ink-muted hover:border-rose-200 hover:bg-rose-soft hover:text-rose-accent"
-                        title="Delete capital source"
+                    )}
+
+                    <div className="flex justify-between">
+                      <span>Capital interest due</span>
+                      <span className="font-semibold text-rose-accent">
+                        −{formatCurrency(row.capitalInterestExpense, currencySymbol)}
+                      </span>
+                    </div>
+                    {row.interestItems.map((it) => (
+                      <div
+                        key={`${it.sourceId}-${it.date}`}
+                        className="flex justify-between pl-3 text-[10px] text-ink-muted"
                       >
-                        <Trash2 className="h-3 w-3" />
-                      </button>
+                        <span>
+                          {it.sourceName} ({formatPercent(it.rate)} on{' '}
+                          {formatCurrency(it.principalBase, currencySymbol)} ·{' '}
+                          {formatDisplayDate(it.date, { omitYear: true })})
+                        </span>
+                        <span>{formatCurrency(it.amount, currencySymbol)}</span>
+                      </div>
+                    ))}
+
+                    {(row.otherExpense > 0 || row.manualExpenseItems.length > 0) && (
+                      <>
+                        <div className="flex justify-between">
+                          <span>Other expenses</span>
+                          <span className="font-semibold text-ink">
+                            −{formatCurrency(row.otherExpense, currencySymbol)}
+                          </span>
+                        </div>
+                        {row.manualExpenseItems.map((exp) => (
+                          <div
+                            key={exp.id}
+                            className="flex items-center justify-between gap-2 pl-3 text-[10px] text-ink-muted"
+                          >
+                            <span className="truncate">
+                              <span className="uppercase">{exp.category}</span> ·{' '}
+                              {formatDisplayDate(exp.date, { omitYear: true })}
+                              {exp.note ? ` · ${exp.note}` : ''}
+                            </span>
+                            <div className="flex shrink-0 items-center gap-1">
+                              <span>{formatCurrency(exp.amount, currencySymbol)}</span>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteExpense(exp.id)}
+                                className="rounded p-0.5 text-ink-muted hover:bg-rose-soft hover:text-rose-accent"
+                                title="Delete expense"
+                              >
+                                <Trash2 className="h-2.5 w-2.5" />
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </>
+                    )}
+
+                    {row.waivedLoss > 0 && (
+                      <div className="flex justify-between">
+                        <span>Waived off</span>
+                        <span className="font-semibold text-amber-accent">
+                          −{formatCurrency(row.waivedLoss, currencySymbol)}
+                        </span>
+                      </div>
                     )}
                   </div>
-                </div>
-              );
-            })
-          )}
-        </section>
-      )}
-
-      {/* TAB 4: Manual Expenses */}
-      {tab === 'expenses' && (
-        <section className="space-y-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border-subtle bg-surface px-3.5 py-2.5 text-[11px] text-ink-secondary">
-            <span>
-              Monthly capital interest ({formatCurrency(analytics.totalInterestExpenseToDate, currencySymbol)}{' '}
-              due to date) is <strong className="text-ink">auto-calculated</strong>. Log only extra
-              or operational expenses here.
-            </span>
-            <button
-              type="button"
-              onClick={() => setExpenseModalOpen(true)}
-              className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-jade px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-jade-hover"
-            >
-              <Plus className="h-3 w-3" /> Add Expense
-            </button>
-          </div>
-
-          {capital.expenses.length === 0 ? (
-            <div className="rounded-2xl border border-dashed border-border-strong bg-surface/80 px-5 py-10 text-center text-xs text-ink-muted">
-              No manual expenses recorded yet.
-            </div>
-          ) : (
-            <div className="overflow-hidden rounded-2xl border border-border-subtle bg-surface">
-              <ul className="divide-y divide-border-subtle">
-                {capital.expenses.map((exp) => {
-                  const srcName = exp.sourceId
-                    ? capital.sources.find((s) => s.id === exp.sourceId)?.name
-                    : '';
-                  return (
-                    <li
-                      key={exp.id}
-                      className="flex items-center justify-between gap-2 px-3.5 py-2.5 text-xs tabular-nums"
-                    >
-                      <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="rounded-full bg-surface-muted px-1.5 py-px text-[9px] font-bold uppercase text-ink-secondary">
-                            {exp.category}
-                          </span>
-                          <span className="font-semibold text-ink">
-                            {formatDisplayDate(exp.date)}
-                          </span>
-                          {srcName && (
-                            <span className="text-[10px] text-ink-muted">· {srcName}</span>
-                          )}
-                        </div>
-                        {exp.note && (
-                          <p className="mt-0.5 truncate text-[11px] text-ink-muted">{exp.note}</p>
-                        )}
-                      </div>
-
-                      <div className="flex shrink-0 items-center gap-2">
-                        <span className="font-bold text-rose-accent">
-                          −{formatCurrency(exp.amount, currencySymbol)}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteExpense(exp.id)}
-                          className="rounded p-1 text-ink-muted hover:bg-rose-soft hover:text-rose-accent"
-                          title="Delete expense"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
-                    </li>
-                  );
-                })}
-              </ul>
-            </div>
-          )}
-        </section>
-      )}
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </section>
 
       {/* Modals */}
       {sourceModalOpen && (

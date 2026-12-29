@@ -1,24 +1,20 @@
 import { useMemo, useState } from 'react';
 import {
   AlertCircle,
-  ArrowLeft,
-  Calendar,
   Check,
-  ChevronLeft,
-  ChevronRight,
   Clock,
   ExternalLink,
   Plus,
 } from 'lucide-react';
 import { DayLedgerEntry, Loan, LoanWithMetrics } from '../types';
-import { addDays, formatDisplayDate, formatWeekday } from '../lib/date';
+import { formatDisplayDate } from '../lib/date';
 import { formatCurrency, round2, splitPrincipalInterest } from '../lib/loanMath';
 
 interface TodayCollectionViewProps {
   items: LoanWithMetrics[];
   todayISO: string;
+  selectedDate: string;
   currencySymbol: string;
-  onBack: () => void;
   onQuickMarkPaid: (loan: Loan, dateISO: string) => void;
   onOpenPaymentModal: (loan: Loan, dateISO: string) => void;
   onOpenLoan: (loanId: string) => void;
@@ -43,13 +39,12 @@ interface LoanDayRow {
 export function TodayCollectionView({
   items,
   todayISO,
+  selectedDate,
   currencySymbol,
-  onBack,
   onQuickMarkPaid,
   onOpenPaymentModal,
   onOpenLoan,
 }: TodayCollectionViewProps) {
-  const [selectedDate, setSelectedDate] = useState(todayISO);
   const [filter, setFilter] = useState<DayFilter>('all');
 
   const rows = useMemo<LoanDayRow[]>(() => {
@@ -177,75 +172,9 @@ export function TodayCollectionView({
   }, [rows, filter]);
 
   const isToday = selectedDate === todayISO;
-  const dateHeading = isToday
-    ? `Today · ${formatDisplayDate(selectedDate, { omitYear: true })}`
-    : `${formatWeekday(selectedDate)} · ${formatDisplayDate(selectedDate, { omitYear: true })}`;
 
   return (
     <div className="space-y-3.5 pb-10">
-      {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={onBack}
-            className="inline-flex h-8 w-8 items-center justify-center rounded-xl border border-border-subtle bg-surface text-ink-secondary transition hover:border-border-strong hover:text-ink"
-            aria-label="Back to home"
-          >
-            <ArrowLeft className="h-4 w-4" />
-          </button>
-          <div>
-            <h1 className="text-base font-extrabold tracking-tight text-ink">
-              {isToday ? "Today's Collection" : 'Daily Collection'}
-            </h1>
-            <p className="text-[11px] text-ink-muted">{dateHeading}</p>
-          </div>
-        </div>
-
-        {/* Date stepper */}
-        <div className="flex items-center gap-1 rounded-xl border border-border-subtle bg-surface p-1">
-          <button
-            type="button"
-            onClick={() => setSelectedDate((d) => addDays(d, -1))}
-            className="flex h-7 w-7 items-center justify-center rounded-lg text-ink-secondary hover:bg-surface-muted hover:text-ink"
-            aria-label="Previous day"
-          >
-            <ChevronLeft className="h-3.5 w-3.5" />
-          </button>
-          <label className="relative flex cursor-pointer items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold text-ink hover:bg-surface-muted">
-            <Calendar className="h-3 w-3 text-ink-muted" />
-            <span>{formatDisplayDate(selectedDate, { omitYear: true })}</span>
-            <input
-              type="date"
-              value={selectedDate}
-              max={todayISO}
-              onChange={(e) => {
-                if (e.target.value) setSelectedDate(e.target.value);
-              }}
-              className="sr-only"
-            />
-          </label>
-          <button
-            type="button"
-            onClick={() => setSelectedDate((d) => (d < todayISO ? addDays(d, 1) : d))}
-            disabled={isToday}
-            className="flex h-7 w-7 items-center justify-center rounded-lg text-ink-secondary hover:bg-surface-muted hover:text-ink disabled:opacity-35"
-            aria-label="Next day"
-          >
-            <ChevronRight className="h-3.5 w-3.5" />
-          </button>
-          {!isToday && (
-            <button
-              type="button"
-              onClick={() => setSelectedDate(todayISO)}
-              className="rounded-lg bg-jade-soft px-2 py-1 text-[10px] font-semibold text-jade hover:bg-jade hover:text-white"
-            >
-              Today
-            </button>
-          )}
-        </div>
-      </div>
-
       {/* Summary Strip */}
       <section className="rounded-2xl border border-border-subtle bg-surface p-3.5 shadow-[0_1px_2px_rgba(20,32,27,0.04)]">
         <div className="flex flex-wrap items-end justify-between gap-2 tabular-nums">

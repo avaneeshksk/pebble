@@ -4,12 +4,13 @@ import {
   Check,
   ChevronDown,
   MessageSquareText,
+  Plus,
   RefreshCw,
   X,
 } from 'lucide-react';
 import { Loan, ParsedSmsCandidate } from '../types';
 import { formatDisplayDate, getTodayISO } from '../lib/date';
-import { computeLoanMetrics, formatCurrency, generateId } from '../lib/loanMath';
+import { computeLoanMetrics, formatCurrency, generateId, round2 } from '../lib/loanMath';
 import {
   NativeAutoSyncState,
   NativeSmsItem,
@@ -74,6 +75,9 @@ export function SmsImportModal({
   const [dateWindow, setDateWindow] = useState<SmsDateWindow>('all');
   const [scanFromDate, setScanFromDate] = useState<string>(() => readSavedScanFrom());
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
+  const [manualSplits, setManualSplits] = useState<
+    Record<string, Array<{ id: string; loanId: string; amountStr: string }>>
+  >({});
   const initialScanFromRef = useRef(scanFromDate);
   const scanFromDateRef = useRef(scanFromDate);
   scanFromDateRef.current = scanFromDate;
@@ -213,9 +217,151 @@ export function SmsImportModal({
     return candidates;
   }, [candidates, dateWindow, todayISO]);
 
-  const readyItems = visibleCandidates.filter(
-    (c) => c.selected && c.matchedLoanId && c.amount !== null && c.amount > 0,
-  );
+  function getSplitValidation(item: ParsedSmsCandidate) {
+    const rows = manualSplits[item.id];
+    if (!rows) return null;
+    const sum = round2(
+      rows.reduce((acc, r) => {
+        const val = Number.parseFloat(r.amountStr);
+        return acc + (Number.isFinite(val) && val > 0 ? val : 0);
+      }, 0),
+    );
+    const total = item.amount ?? 0;
+    const remaining = round2(total - sum);
+    const ids = rows.map((r) => r.loanId).filter(Boolean);
+    const hasDuplicates = new Set(ids).size !== ids.length;
+    const allFilled = rows.every((r) => {
+      const val = Number.parseFloat(r.amountStr);
+      return Boolean(r.loanId) && Number.isFinite(val) && val > 0;
+    });
+    const valid =
+      rows.length >= 2 && total > 0 && allFilled && !hasDuplicates && Math.abs(remaining) < 0.01;
+    return { rows, sum, remaining, hasDuplicates, valid };
+  }
+
+  function startOrAddSplitRow(item: ParsedSmsCandidate) {
+    const total = item.amount ?? 0;
+    setManualSplits((prev) => {
+      const existing = prev[item.id];
+      if (existing && existing.length >= 2) {
+        const usedIds = new Set(existing.map((r) => r.loanId).filter(Boolean));
+        const usedSum = round2(
+          existing.reduce((s, r) => {
+            const v = Number.parseFloat(r.amountStr);
+            return s + (Number.isFinite(v) && v > 0 ? v : 0);
+          }, 0),
+        );
+        const rem = total > 0 ? round2(Math.max(0, total - usedSum)) : 0;
+        const exactNext =
+          rem > 0
+            ? activeLoans.find(
+                (l) => !usedIds.has(l.id) && Math.abs(l.dailyInstallment - rem) < 0.01,
+              )
+            : undefined;
+        return {
+          ...prev,
+          [item.id]: [
+            ...existing,
+            {
+              id: generateId('spl'),
+              loanId: exactNext?.id ?? '',
+              amountStr: rem > 0 ? String(rem) : '',
+            },
+          ],
+        };
+      }
+
+      if (item.allocations && item.allocations.length >= 2) {
+        const seeded = item.allocations.map((a) => ({
+          id: generateId('spl'),
+          loanId: a.loanId,
+          amountStr: String(a.amount),
+        }));
+        const usedIds = new Set(seeded.map((r) => r.loanId));
+        if (activeLoans.some((l) => !usedIds.has(l.id))) {
+          seeded.push({ id: generateId('spl'), loanId: '', amountStr: '' });
+        }
+        return { ...prev, [item.id]: seeded };
+      }
+
+      const firstLoan = item.matchedLoanId
+        ? activeLoans.find((l) => l.id === item.matchedLoanId)
+        : undefined;
+      const firstAmt =
+        firstLoan && total > firstLoan.dailyInstallment
+          ? round2(firstLoan.dailyInstallment)
+          : total > 0
+            ? round2(total / 2)
+            : 0;
+      const rem = total > 0 ? round2(Math.max(0, total - firstAmt)) : 0;
+      const exactSecond =
+        rem > 0
+          ? activeLoans.find(
+              (l) => l.id !== item.matchedLoanId && Math.abs(l.dailyInstallment - rem) < 0.01,
+            )
+          : undefined;
+
+      return {
+        ...prev,
+        [item.id]: [
+          {
+            id: generateId('spl'),
+            loanId: item.matchedLoanId ?? '',
+            amountStr: firstAmt > 0 ? String(firstAmt) : '',
+          },
+          {
+            id: generateId('spl'),
+            loanId: exactSecond?.id ?? '',
+            amountStr: rem > 0 ? String(rem) : '',
+          },
+        ],
+      };
+    });
+    updateCandidate(item.id, { selected: true, allocations: undefined });
+  }
+
+  function updateSplitRow(
+    itemId: string,
+    rowId: string,
+    patch: { loanId?: string; amountStr?: string },
+  ) {
+    setManualSplits((prev) => {
+      const rows = prev[itemId];
+      if (!rows) return prev;
+      return {
+        ...prev,
+        [itemId]: rows.map((r) => (r.id === rowId ? { ...r, ...patch } : r)),
+      };
+    });
+  }
+
+  function removeSplitRow(itemId: string, rowId: string) {
+    const rows = manualSplits[itemId];
+    if (!rows) return;
+    const nextRows = rows.filter((r) => r.id !== rowId);
+    if (nextRows.length <= 1) {
+      const keptLoanId = nextRows[0]?.loanId || null;
+      setManualSplits((prev) => {
+        const copy = { ...prev };
+        delete copy[itemId];
+        return copy;
+      });
+      updateCandidate(itemId, {
+        matchedLoanId: keptLoanId,
+        allocations: undefined,
+        selected: Boolean(keptLoanId),
+      });
+      return;
+    }
+    setManualSplits((prev) => ({ ...prev, [itemId]: nextRows }));
+  }
+
+  const readyItems = visibleCandidates.filter((c) => {
+    if (!c.selected || c.amount === null || c.amount <= 0) return false;
+    const splitInfo = getSplitValidation(c);
+    if (splitInfo) return splitInfo.valid;
+    return Boolean(c.matchedLoanId);
+  });
   const readyTotal = readyItems.reduce((sum, i) => sum + (i.amount ?? 0), 0);
 
   function updateCandidate(id: string, patch: Partial<ParsedSmsCandidate>) {
@@ -246,7 +392,23 @@ export function SmsImportModal({
 
     for (const item of readyItems) {
       const tag = alertOrigins[item.id] === 'APP' ? 'slice' : 'UPI';
-      if (item.allocations && item.allocations.length >= 2) {
+      const customRows = manualSplits[item.id];
+      if (customRows && customRows.length >= 2) {
+        const splitInfo = getSplitValidation(item);
+        if (!splitInfo?.valid) continue;
+        for (const row of customRows) {
+          const splitAmt = round2(Number.parseFloat(row.amountStr));
+          updates.push({
+            loanId: row.loanId,
+            date: item.date,
+            amount: splitAmt,
+            ref: item.ref,
+            rawMessage: item.rawMessage,
+            note: `Split from ${formatCurrency(item.amount ?? splitAmt, currencySymbol)} ${tag}`,
+            learnedKeys: getNewKeysForLoan(row.loanId, item.extractedKeys),
+          });
+        }
+      } else if (item.allocations && item.allocations.length >= 2) {
         const pendingAllocs = item.allocations.filter((a) => !a.isDuplicate);
         for (const alloc of pendingAllocs) {
           updates.push({
@@ -666,28 +828,147 @@ export function SmsImportModal({
                           </div>
                         </button>
 
-                        {/* Row 2: Styled loan picker */}
-                        <CustomSelect
-                          value={item.matchedLoanId ?? ''}
-                          onChange={(val) => {
-                            if (val === '__new_loan__') {
-                              if (onRequestNewLoanFromSms) {
-                                onClose();
-                                onRequestNewLoanFromSms(item);
-                              }
-                              return;
-                            }
-                            const loanId = val || null;
-                            updateCandidate(item.id, {
-                              matchedLoanId: loanId,
-                              selected: Boolean(loanId && item.amount && !isDebit),
-                            });
-                          }}
-                          ariaLabel="Assign loan"
-                          options={loanOptions}
-                          placeholder="Assign loan..."
-                          className="w-full rounded-lg border border-border-subtle bg-surface px-2.5 py-1.5 text-[11px] font-medium text-ink focus:border-jade focus:ring-2 focus:ring-jade/15"
-                        />
+                        {/* Row 2: Single loan picker + [+] split button, OR stacked 2+ loan split rows */}
+                        {(() => {
+                          const splitInfo = getSplitValidation(item);
+                          if (!splitInfo) {
+                            return (
+                              <div className="flex items-center gap-1.5">
+                                <CustomSelect
+                                  value={item.matchedLoanId ?? ''}
+                                  onChange={(val) => {
+                                    if (val === '__new_loan__') {
+                                      if (onRequestNewLoanFromSms) {
+                                        onClose();
+                                        onRequestNewLoanFromSms(item);
+                                      }
+                                      return;
+                                    }
+                                    const loanId = val || null;
+                                    updateCandidate(item.id, {
+                                      matchedLoanId: loanId,
+                                      allocations: undefined,
+                                      selected: Boolean(loanId && item.amount && !isDebit),
+                                    });
+                                  }}
+                                  ariaLabel="Assign loan"
+                                  options={loanOptions}
+                                  placeholder="Assign loan..."
+                                  className="min-w-0 flex-1 rounded-lg border border-border-subtle bg-surface px-2.5 py-1.5 text-[11px] font-medium text-ink focus:border-jade focus:ring-2 focus:ring-jade/15"
+                                />
+                                {!isDebit && activeLoans.length >= 2 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => startOrAddSplitRow(item)}
+                                    title="Split across multiple loans"
+                                    aria-label="Split across multiple loans"
+                                    className="flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-lg border border-border-subtle bg-surface text-ink-secondary transition hover:border-jade hover:text-jade"
+                                  >
+                                    <Plus className="h-3.5 w-3.5" />
+                                  </button>
+                                )}
+                              </div>
+                            );
+                          }
+
+                          return (
+                            <div className="space-y-1.5 rounded-lg border border-border-subtle bg-canvas/55 p-2">
+                              {splitInfo.rows.map((row) => {
+                                const otherChosen = new Set(
+                                  splitInfo.rows
+                                    .filter((r) => r.id !== row.id && r.loanId)
+                                    .map((r) => r.loanId),
+                                );
+                                const rowOptions: CustomSelectOption[] = [
+                                  { value: '', label: 'Select loan...' },
+                                  ...activeLoans
+                                    .filter((l) => !otherChosen.has(l.id))
+                                    .map(
+                                      (l): CustomSelectOption => ({
+                                        value: l.id,
+                                        label: `${l.borrowerName} · ${formatCurrency(l.dailyInstallment, currencySymbol)}/d`,
+                                      }),
+                                    ),
+                                ];
+
+                                return (
+                                  <div key={row.id} className="flex items-center gap-1.5">
+                                    <CustomSelect
+                                      value={row.loanId}
+                                      onChange={(val) =>
+                                        updateSplitRow(item.id, row.id, { loanId: val })
+                                      }
+                                      ariaLabel="Split target loan"
+                                      options={rowOptions}
+                                      placeholder="Select loan..."
+                                      className="min-w-0 flex-1 rounded-lg border border-border-subtle bg-surface px-2 py-1 text-[11px] font-medium text-ink focus:border-jade focus:ring-2 focus:ring-jade/15"
+                                    />
+                                    <label className="flex shrink-0 items-center gap-0.5 rounded-lg border border-border-subtle bg-surface px-1.5 py-1 text-[11px] font-semibold text-ink tabular-nums focus-within:border-jade">
+                                      <span className="text-[10px] text-ink-muted">
+                                        {currencySymbol}
+                                      </span>
+                                      <input
+                                        type="number"
+                                        step="any"
+                                        min="0"
+                                        value={row.amountStr}
+                                        onChange={(e) =>
+                                          updateSplitRow(item.id, row.id, {
+                                            amountStr: e.target.value,
+                                          })
+                                        }
+                                        className="w-14 bg-transparent text-right outline-none"
+                                        aria-label="Split amount"
+                                      />
+                                    </label>
+                                    <button
+                                      type="button"
+                                      onClick={() => removeSplitRow(item.id, row.id)}
+                                      title="Remove loan from split"
+                                      aria-label="Remove loan from split"
+                                      className="flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-lg text-ink-muted hover:bg-surface hover:text-rose-accent"
+                                    >
+                                      <X className="h-3.5 w-3.5" />
+                                    </button>
+                                  </div>
+                                );
+                              })}
+
+                              <div className="flex items-center justify-between gap-2 pt-0.5 text-[10px]">
+                                <button
+                                  type="button"
+                                  disabled={splitInfo.rows.length >= activeLoans.length}
+                                  onClick={() => startOrAddSplitRow(item)}
+                                  className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 font-semibold text-jade transition hover:bg-jade-soft/60 disabled:opacity-40"
+                                >
+                                  <Plus className="h-3 w-3" /> Add loan
+                                </button>
+                                <span
+                                  className={`font-semibold tabular-nums ${
+                                    splitInfo.hasDuplicates
+                                      ? 'text-rose-accent'
+                                      : Math.abs(splitInfo.remaining) < 0.01 &&
+                                          splitInfo.valid
+                                        ? 'text-jade'
+                                        : splitInfo.remaining < 0
+                                          ? 'text-rose-accent'
+                                          : 'text-amber-accent'
+                                  }`}
+                                >
+                                  {splitInfo.hasDuplicates
+                                    ? 'Duplicate loan'
+                                    : splitInfo.valid
+                                      ? '✓ Balanced'
+                                      : Math.abs(splitInfo.remaining) < 0.01
+                                        ? 'Select loans'
+                                        : splitInfo.remaining > 0
+                                          ? `${formatCurrency(splitInfo.remaining, currencySymbol)} left`
+                                          : `${formatCurrency(Math.abs(splitInfo.remaining), currencySymbol)} over`}
+                                </span>
+                              </div>
+                            </div>
+                          );
+                        })()}
 
                         {/* Expandable full message + inline amount/date edits */}
                         {isExpanded && (

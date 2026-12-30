@@ -1823,7 +1823,7 @@ export function App() {
                           }}
                           className="rounded-lg border border-amber-300 bg-surface px-2.5 py-1.5 text-[11px] font-semibold text-ink hover:border-jade hover:text-jade"
                         >
-                          {isOpenSplit ? 'Cancel' : 'Split Existing'}
+                          {isOpenSplit ? 'Cancel' : 'Assign Loan'}
                         </button>
                       )}
                       <button

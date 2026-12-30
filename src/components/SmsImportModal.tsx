@@ -21,7 +21,16 @@ import {
   saveScanFrom,
   triggerNativeSmsScan,
 } from '../lib/nativeBridge';
-import { parseSmsBatch } from '../lib/smsParser';
+import {
+  computeGroupAllocations,
+  extractPayerLinkKeys,
+  extractSenderKeysFromMessage,
+  findLoggedSplitEntriesForAlert,
+  getBorrowerActiveLoans,
+  isDuplicateOnLoan,
+  mergeKeywords,
+  parseSmsBatch,
+} from '../lib/smsParser';
 import { CustomSelect, CustomSelectOption } from './CustomSelect';
 
 type SmsDateWindow = 'today' | 'all';
@@ -81,6 +90,8 @@ export function SmsImportModal({
   const initialScanFromRef = useRef(scanFromDate);
   const scanFromDateRef = useRef(scanFromDate);
   scanFromDateRef.current = scanFromDate;
+  const loansRef = useRef(loans);
+  loansRef.current = loans;
 
   function toggleExpanded(id: string) {
     setExpandedIds((prev) => {
@@ -114,6 +125,7 @@ export function SmsImportModal({
       try {
         const rawItems = JSON.parse(itemsJson) as NativeSmsItem[];
         const minDate = scanFromDateRef.current;
+        const currentLoans = loansRef.current;
         const sliceItems = rawItems.filter(
           (it) => isSliceSourceItem(it) && (!minDate || it.date >= minDate),
         );
@@ -125,10 +137,67 @@ export function SmsImportModal({
               : 'none';
           const direction =
             it.direction === 'credit' || it.direction === 'debit' ? it.direction : 'unknown';
-          const matchedLoanId = forcedLoanId || it.matchedLoanId;
           const isAppNotif = (it.senderAddress || '').trim().toLowerCase() === 'slice';
           const id = generateId('nsms');
           origins[id] = isAppNotif ? 'APP' : 'SMS';
+
+          const extractedKeys = mergeKeywords(
+            it.extractedKeys || [],
+            extractSenderKeysFromMessage(it.rawMessage),
+          );
+
+          let matchedLoanId = forcedLoanId || it.matchedLoanId;
+          let matchConfidence: ParsedSmsCandidate['matchConfidence'] = forcedLoanId
+            ? 'high'
+            : confidence;
+          let matchReason = forcedLoanId ? 'Selected' : isAppNotif ? 'APP' : it.reason;
+          let isDuplicate = it.isDuplicate;
+          let duplicateReason = it.isDuplicate ? 'Logged' : '';
+          let allocations: ParsedSmsCandidate['allocations'];
+          let extraAmount: number | undefined;
+
+          if (direction !== 'debit') {
+            // 1. Ground-truth check: was this exact alert already split & logged across 2+ loans?
+            const existingSplitHits = findLoggedSplitEntriesForAlert(
+              { date: it.date, amount: it.amount, ref: it.ref, rawMessage: it.rawMessage },
+              currentLoans,
+            );
+            if (existingSplitHits.length >= 2) {
+              allocations = existingSplitHits;
+              matchedLoanId = existingSplitHits[0].loanId;
+              matchConfidence = 'high';
+              isDuplicate = true;
+              duplicateReason = 'Logged';
+            } else if (!forcedLoanId && matchedLoanId && it.amount && it.amount > 0) {
+              // 2. Preview exact (e.g. 1600 -> 600 + 1000) or partial waterfall split (e.g. 1200 -> 600 + 600)
+              const anchor = currentLoans.find((l) => l.id === matchedLoanId);
+              if (anchor) {
+                const group = getBorrowerActiveLoans(anchor, currentLoans);
+                const splitAllocs = computeGroupAllocations(it.amount, group);
+                if (splitAllocs) {
+                  allocations = splitAllocs.map(({ loan: sl, amount: allocAmt }) => ({
+                    loanId: sl.id,
+                    borrowerName: sl.borrowerName,
+                    dailyInstallment: sl.dailyInstallment,
+                    amount: allocAmt,
+                    isDuplicate: isDuplicateOnLoan(sl, it.date, allocAmt, it.ref),
+                  }));
+                  const allDup = allocations.every((a) => a.isDuplicate);
+                  isDuplicate = allDup;
+                  duplicateReason = allDup ? 'Logged' : '';
+                  matchedLoanId = splitAllocs[0].loan.id;
+                  matchConfidence = 'high';
+                  matchReason = `Split (${splitAllocs.map((s) => s.amount).join(' + ')})`;
+                } else {
+                  const groupDailySum = round2(group.reduce((s, l) => s + l.dailyInstallment, 0));
+                  if (it.amount > groupDailySum + 1) {
+                    extraAmount = round2(it.amount - groupDailySum);
+                  }
+                }
+              }
+            }
+          }
+
           return {
             id,
             rawMessage: it.rawMessage,
@@ -139,13 +208,15 @@ export function SmsImportModal({
             ref: it.ref,
             senderHint: it.senderHint,
             vpaHint: it.vpaHint,
-            extractedKeys: it.extractedKeys || [],
+            extractedKeys,
             matchedLoanId,
-            matchConfidence: forcedLoanId ? 'high' : confidence,
-            matchReason: forcedLoanId ? 'Selected' : isAppNotif ? 'APP' : it.reason,
-            isDuplicate: it.isDuplicate,
-            duplicateReason: it.isDuplicate ? 'Logged' : '',
-            selected: !it.isDuplicate && Boolean(matchedLoanId && it.amount && direction !== 'debit'),
+            matchConfidence,
+            matchReason,
+            allocations,
+            extraAmount,
+            isDuplicate,
+            duplicateReason,
+            selected: !isDuplicate && Boolean(matchedLoanId && it.amount && direction !== 'debit'),
           };
         });
         setAlertOrigins(origins);
@@ -392,10 +463,27 @@ export function SmsImportModal({
 
     for (const item of readyItems) {
       const tag = alertOrigins[item.id] === 'APP' ? 'slice' : 'UPI';
+      const baseKeys = mergeKeywords(
+        item.extractedKeys || [],
+        extractSenderKeysFromMessage(item.rawMessage),
+      );
       const customRows = manualSplits[item.id];
       if (customRows && customRows.length >= 2) {
         const splitInfo = getSplitValidation(item);
         if (!splitInfo?.valid) continue;
+        // Propagate payer-identifying keys from any partner loan in the split (e.g. "rohit kumar")
+        // so all split loans share the same key even if the message wording varies.
+        const rawLower = item.rawMessage.toLowerCase();
+        const partnerKeys: string[] = [];
+        for (const r of customRows) {
+          const loan = loans.find((l) => l.id === r.loanId);
+          if (!loan) continue;
+          const matchingExisting = extractPayerLinkKeys(loan, []).filter((k) =>
+            rawLower.includes(k.trim().toLowerCase()),
+          );
+          partnerKeys.push(...matchingExisting);
+        }
+        const sharedKeys = mergeKeywords(baseKeys, partnerKeys);
         for (const row of customRows) {
           const splitAmt = round2(Number.parseFloat(row.amountStr));
           updates.push({
@@ -405,7 +493,7 @@ export function SmsImportModal({
             ref: item.ref,
             rawMessage: item.rawMessage,
             note: `Split from ${formatCurrency(item.amount ?? splitAmt, currencySymbol)} ${tag}`,
-            learnedKeys: getNewKeysForLoan(row.loanId, item.extractedKeys),
+            learnedKeys: getNewKeysForLoan(row.loanId, sharedKeys),
           });
         }
       } else if (item.allocations && item.allocations.length >= 2) {
@@ -418,7 +506,7 @@ export function SmsImportModal({
             ref: item.ref,
             rawMessage: item.rawMessage,
             note: `Split from ${formatCurrency(item.amount ?? alloc.amount, currencySymbol)} ${tag}`,
-            learnedKeys: getNewKeysForLoan(alloc.loanId, item.extractedKeys),
+            learnedKeys: getNewKeysForLoan(alloc.loanId, baseKeys),
           });
         }
       } else {
@@ -433,7 +521,7 @@ export function SmsImportModal({
             : item.vpaHint
               ? `${tag} · ${item.vpaHint}`
               : tag,
-          learnedKeys: getNewKeysForLoan(item.matchedLoanId, item.extractedKeys),
+          learnedKeys: getNewKeysForLoan(item.matchedLoanId, baseKeys),
         });
       }
     }

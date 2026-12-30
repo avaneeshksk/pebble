@@ -113,16 +113,17 @@ object FirestoreSync {
                 )
             }
 
-            // Check if this borrower has 2+ active loans matching a consolidated amount (e.g. 600 + 400 = 1000)
+            // Check if this borrower/payer group matches an exact or partial waterfall split
+            // (e.g. 1600 -> 600 + 1000, or 1200 -> 600 + 600 filling older loan first)
             val borrowerGroup = SmsParser.getBorrowerActiveLoans(loan, loans)
-            val splitLoans = SmsParser.findConsolidatedSplit(parsed.amount!!, borrowerGroup)
-            if (splitLoans != null) {
+            val splitAllocations = SmsParser.computeGroupAllocations(parsed.amount!!, borrowerGroup)
+            if (splitAllocations != null) {
                 var loggedCount = 0
                 var learnedAny = false
                 val totalAmtText = if (parsed.amount % 1.0 == 0.0) "₹${parsed.amount.toInt()}" else "₹${parsed.amount}"
-                for (splitLoan in splitLoans) {
-                    val splitParsed = parsed.copy(amount = splitLoan.dailyInstallment)
-                    if (SmsParser.isDuplicateOnLoan(splitLoan, parsed.date, splitLoan.dailyInstallment, parsed.ref)) {
+                for ((splitLoan, allocAmt) in splitAllocations) {
+                    val splitParsed = parsed.copy(amount = allocAmt)
+                    if (SmsParser.isDuplicateOnLoan(splitLoan, parsed.date, allocAmt, parsed.ref)) {
                         if (!isSlice) {
                             upgradeSliceEntryToSms(uid, splitLoan, splitParsed, "Split from $totalAmtText SMS")
                         }

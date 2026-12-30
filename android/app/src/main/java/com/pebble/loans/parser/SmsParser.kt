@@ -211,7 +211,41 @@ object SmsParser {
                 if (phoneDigits.length == 10 && candPhone == phoneDigits) return@filter true
                 shareStrongSenderKey(anchor, cand)
             }
-            .sortedBy { it.startDate }
+            .sortedWith(compareBy<Loan> { it.startDate }.thenBy { it.dailyInstallment })
+    }
+
+    /**
+     * Allocate a combined payment across 2+ active loans in a shared-payer/borrower group:
+     * 1. Exact subset sum match first (e.g. 1600 -> 600 + 1000).
+     * 2. Waterfall for partial combined payments between the first loan's daily installment
+     *    and the combined daily sum (e.g. 1200 -> 600 to older loan, 600 to newer loan).
+     */
+    fun computeGroupAllocations(amount: Double, group: List<Loan>): List<Pair<Loan, Double>>? {
+        if (group.size < 2 || amount <= 0.0) return null
+
+        findConsolidatedSplit(amount, group)?.let { exact ->
+            return exact.map { it to it.dailyInstallment }
+        }
+
+        val ordered = group.sortedWith(compareBy<Loan> { it.startDate }.thenBy { it.dailyInstallment })
+        val firstDaily = ordered.first().dailyInstallment
+        val totalDaily = Math.round(ordered.sumOf { it.dailyInstallment } * 100.0) / 100.0
+
+        if (amount > firstDaily + 0.01 && amount < totalDaily - 0.01) {
+            var rem = Math.round(amount * 100.0) / 100.0
+            val out = mutableListOf<Pair<Loan, Double>>()
+            for (loan in ordered) {
+                if (rem <= 0.01) break
+                val take = Math.round(minOf(rem, loan.dailyInstallment) * 100.0) / 100.0
+                if (take > 0.01) {
+                    out.add(loan to take)
+                    rem = Math.round((rem - take) * 100.0) / 100.0
+                }
+            }
+            return if (out.size >= 2) out else null
+        }
+
+        return null
     }
 
     /** Match a consolidated payment (e.g. 600 + 400 = 1000) to a subset of active loans for the same borrower. */

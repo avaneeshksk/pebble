@@ -1424,7 +1424,7 @@ export function App() {
                 </button>
                 <div className="min-w-0 leading-tight">
                   <h1 className="truncate text-sm font-extrabold tracking-tight text-ink sm:text-base">
-                    Total Collections
+                    Total Collection
                   </h1>
                   <p className="truncate text-[10px] text-ink-muted tabular-nums">
                     Till {formatDisplayDate(cashFlowEndDate, { omitYear: true })}

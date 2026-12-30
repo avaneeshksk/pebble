@@ -24,6 +24,7 @@ import {
 import {
   AppView,
   CapitalPoolData,
+  ExtraPaymentAlert,
   Loan,
   LoanWithMetrics,
   ParsedSmsCandidate,
@@ -61,7 +62,13 @@ import {
   nativeSavePreferences,
   nativeUpsertLoan,
 } from './lib/nativeBridge';
-import { ExtraSplitPlan, detectExtraPayments, mergeKeywords } from './lib/smsParser';
+import {
+  ExtraSplitPlan,
+  detectExtraPayments,
+  extractPayerLinkKeys,
+  getBorrowerActiveLoans,
+  mergeKeywords,
+} from './lib/smsParser';
 import {
   batchUpsertCloudLoans,
   deleteCloudLoan,
@@ -87,6 +94,7 @@ import { SmsImportModal } from './components/SmsImportModal';
 import { PaymentModal } from './components/PaymentModal';
 import { CloseLoanModal } from './components/CloseLoanModal';
 import { ConvertCashModal } from './components/ConvertCashModal';
+import { CustomSelect, CustomSelectOption } from './components/CustomSelect';
 import { SettingsModal } from './components/SettingsModal';
 
 type FilterTab = 'active' | 'pending' | 'grace' | 'completed' | 'all' | 'archived';
@@ -196,6 +204,10 @@ export function App() {
   const [editingLoan, setEditingLoan] = useState<Loan | null>(null);
   const [loanPrefill, setLoanPrefill] = useState<LoanFormPrefill | null>(null);
   const [dismissedExtraKeys, setDismissedExtraKeys] = useState<Set<string>>(() => new Set());
+  const [splittingExtraKey, setSplittingExtraKey] = useState<string | null>(null);
+  const [splitTargetLoanId, setSplitTargetLoanId] = useState<string>('');
+  const [splitAmountStr, setSplitAmountStr] = useState<string>('');
+  const [splitLinkKeys, setSplitLinkKeys] = useState<boolean>(true);
 
   const [smsModalState, setSmsModalState] = useState<{
     open: boolean;
@@ -789,6 +801,7 @@ export function App() {
     }
 
     const appliedPayments: PaymentEntry[] = [];
+    const inheritedPayerKeys: string[] = [];
     const touchedDonorLoans: Loan[] = [];
     let movedTotal = 0;
 
@@ -799,6 +812,7 @@ export function App() {
       const planByPayId = new Map(plans.map((pl) => [pl.donorPaymentId, pl]));
       let changed = false;
       const nextPayments: PaymentEntry[] = [];
+      const movedFromDonor: PaymentEntry[] = [];
 
       for (const p of loan.payments) {
         const pl = planByPayId.get(p.id);
@@ -815,6 +829,7 @@ export function App() {
         const remainingAmt = Math.round((p.amount - safeMove) * 100) / 100;
         changed = true;
         movedTotal = Math.round((movedTotal + safeMove) * 100) / 100;
+        movedFromDonor.push(p);
 
         appliedPayments.push({
           id: generateId(p.source === 'sms' ? 'sms' : 'pay'),
@@ -840,6 +855,7 @@ export function App() {
       }
 
       if (!changed) return loan;
+      inheritedPayerKeys.push(...extractPayerLinkKeys(loan, movedFromDonor));
       const cleanedDonor = sanitizeLoanForFirestore({
         ...loan,
         payments: nextPayments,
@@ -851,6 +867,7 @@ export function App() {
 
     const cleanNewLoan = sanitizeLoanForFirestore({
       ...savedLoan,
+      matchKeywords: mergeKeywords(savedLoan.matchKeywords, inheritedPayerKeys),
       payments: [...savedLoan.payments, ...appliedPayments],
       updatedAt: nowIso,
     });
@@ -1053,6 +1070,7 @@ export function App() {
   function handleRequestNewLoanForExtra(anchorLoan: Loan, extraAmount: number, date: string) {
     setEditingLoan(null);
     setLoanPrefill({
+      anchorLoanId: anchorLoan.id,
       borrowerName: anchorLoan.borrowerName,
       businessName: anchorLoan.businessName,
       phone: anchorLoan.phone,
@@ -1062,6 +1080,174 @@ export function App() {
       notes: 'Additional loan',
     });
     setShowLoanModal(true);
+  }
+
+  function handleSplitExtraToExistingLoan(
+    alert: ExtraPaymentAlert,
+    targetLoanId: string,
+    requestedAmount: number,
+    linkSenderKeys: boolean,
+  ) {
+    const targetLoan = loans.find((l) => l.id === targetLoanId && l.status === 'active');
+    if (!targetLoan) {
+      notify('Select an active loan to split into.', 'error');
+      return;
+    }
+
+    const cleanRequested = round2(requestedAmount);
+    if (!Number.isFinite(cleanRequested) || cleanRequested <= 0.01) {
+      notify('Enter an amount greater than 0.', 'error');
+      return;
+    }
+
+    const anchorLoan = loans.find((l) => l.id === alert.anchorLoan.id) ?? alert.anchorLoan;
+    const donorGroup = getBorrowerActiveLoans(anchorLoan, loans).filter(
+      (l) => l.id !== targetLoan.id,
+    );
+    const donorIds = new Set(donorGroup.map((l) => l.id));
+
+    // Collect splittable entries on alert.date, preferring SMS entries and largest amount.
+    const candidates: Array<{ loanId: string; paymentId: string; amount: number; source: string }> = [];
+    for (const dLoan of donorGroup) {
+      for (const p of dLoan.payments) {
+        if (p.status !== 'paid' || p.date !== alert.date || p.amount <= 0) continue;
+        if (p.convertedTag === 'C' || p.convertedTag === 'L') continue;
+        if (p.note && /final settlement/i.test(p.note)) continue;
+        candidates.push({
+          loanId: dLoan.id,
+          paymentId: p.id,
+          amount: p.amount,
+          source: p.source,
+        });
+      }
+    }
+    candidates.sort((a, b) => {
+      if (a.source !== b.source) return a.source === 'sms' ? -1 : 1;
+      return b.amount - a.amount;
+    });
+
+    const moveByKey = new Map<string, number>();
+    let remaining = cleanRequested;
+    for (const cand of candidates) {
+      if (remaining <= 0.01) break;
+      const take = round2(Math.min(remaining, cand.amount));
+      if (take <= 0.01) continue;
+      moveByKey.set(`${cand.loanId}::${cand.paymentId}`, take);
+      remaining = round2(remaining - take);
+    }
+
+    if (moveByKey.size === 0) {
+      notify('No splittable payment entry found on that date.', 'error');
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    const addedToTarget: PaymentEntry[] = [];
+    const learnedKeys: string[] = [];
+    const touchedLoans: Loan[] = [];
+    let movedTotal = 0;
+
+    const updatedLoans = loans.map((loan) => {
+      if (!donorIds.has(loan.id)) return loan;
+      let changed = false;
+      const nextPayments: PaymentEntry[] = [];
+      const movedFromThisLoan: PaymentEntry[] = [];
+
+      for (const p of loan.payments) {
+        const take = moveByKey.get(`${loan.id}::${p.id}`);
+        if (!take) {
+          nextPayments.push(p);
+          continue;
+        }
+        const safeMove = round2(Math.min(take, p.amount));
+        if (safeMove <= 0.01) {
+          nextPayments.push(p);
+          continue;
+        }
+        const left = round2(p.amount - safeMove);
+        changed = true;
+        movedTotal = round2(movedTotal + safeMove);
+        movedFromThisLoan.push(p);
+
+        addedToTarget.push({
+          id: generateId(p.source === 'sms' ? 'sms' : 'pay'),
+          date: p.date,
+          amount: safeMove,
+          status: 'paid',
+          source: p.source,
+          ref: p.ref,
+          note: `Split from ${loan.borrowerName} (${formatCurrency(p.amount, preferences.currencySymbol)} payment)`,
+          rawMessage: p.rawMessage,
+          createdAt: nowIso,
+        });
+
+        if (left > 0.01) {
+          const splitNote = `Split ${formatCurrency(safeMove, preferences.currencySymbol)} to ${targetLoan.borrowerName}`;
+          nextPayments.push({
+            ...p,
+            amount: left,
+            note: p.note ? `${p.note} · ${splitNote}` : splitNote,
+          });
+        }
+      }
+
+      if (!changed) return loan;
+      if (linkSenderKeys) {
+        learnedKeys.push(...extractPayerLinkKeys(loan, movedFromThisLoan));
+      }
+      const cleanDonor = sanitizeLoanForFirestore({
+        ...loan,
+        payments: nextPayments,
+        updatedAt: nowIso,
+      });
+      touchedLoans.push(cleanDonor);
+      return cleanDonor;
+    });
+
+    if (movedTotal <= 0.01) {
+      notify('Nothing could be moved.', 'error');
+      return;
+    }
+
+    const finalAllLoans = updatedLoans.map((loan) => {
+      if (loan.id !== targetLoan.id) return loan;
+      const cleanTarget = sanitizeLoanForFirestore({
+        ...loan,
+        matchKeywords: linkSenderKeys
+          ? mergeKeywords(loan.matchKeywords, learnedKeys)
+          : loan.matchKeywords,
+        payments: [...loan.payments, ...addedToTarget],
+        updatedAt: nowIso,
+      });
+      touchedLoans.push(cleanTarget);
+      return cleanTarget;
+    });
+
+    setLoans(finalAllLoans);
+    if (!isCloudMode) saveLocalLoans(finalAllLoans);
+
+    if (isNative) {
+      nativeBatchUpsertLoans(touchedLoans);
+    } else if (user && isFirebaseConfigured) {
+      void batchUpsertCloudLoans(user.uid, touchedLoans).catch((err) => {
+        notify(
+          err instanceof Error ? `Could not save split: ${err.message}` : 'Could not save split.',
+          'error',
+        );
+      });
+    }
+
+    setSplittingExtraKey(null);
+    setSplitTargetLoanId('');
+    setSplitAmountStr('');
+
+    const keyMsg =
+      linkSenderKeys && learnedKeys.length > 0
+        ? ` · Auto-split linked (${learnedKeys[0]})`
+        : '';
+    notify(
+      `Moved ${formatCurrency(movedTotal, preferences.currencySymbol)} to ${targetLoan.borrowerName}${keyMsg}.`,
+    );
   }
 
   function handleRequestNewLoanFromSms(candidate: ParsedSmsCandidate) {
@@ -1584,52 +1770,144 @@ export function App() {
           />
         )}
 
-        {/* Extra Payment -> New Loan Prompt Banner */}
+        {/* Extra Payment -> New or Existing Loan Prompt Banner */}
         {extraPaymentAlerts.length > 0 && (
           <div className="space-y-2">
-            {extraPaymentAlerts.map((alert) => (
-              <div
-                key={alert.key}
-                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-soft/50 px-3.5 py-2.5 text-xs text-ink"
-              >
-                <div className="flex min-w-0 items-start gap-2">
-                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-accent" />
-                  <p className="leading-snug tabular-nums">
-                    Extra than installment payment received from{' '}
-                    <strong className="font-bold">{alert.anchorLoan.borrowerName}</strong> (
-                    {formatCurrency(alert.amountReceived, preferences.currencySymbol)} vs{' '}
-                    {formatCurrency(alert.expectedDailySum, preferences.currencySymbol)}/day). Has
-                    a new loan been granted to{' '}
-                    <strong className="font-bold">{alert.anchorLoan.borrowerName}</strong>?
-                  </p>
+            {extraPaymentAlerts.map((alert) => {
+              const isOpenSplit = splittingExtraKey === alert.key;
+              const otherActiveLoans = loans.filter(
+                (l) => l.status === 'active' && l.id !== alert.anchorLoan.id,
+              );
+              const targetOptions: CustomSelectOption[] = otherActiveLoans.map((l) => ({
+                value: l.id,
+                label: `${l.borrowerName} · ${formatCurrency(l.dailyInstallment, preferences.currencySymbol)}/d`,
+              }));
+              const parsedMove = Number.parseFloat(splitAmountStr);
+
+              return (
+                <div
+                  key={alert.key}
+                  className="rounded-xl border border-amber-200 bg-amber-soft/50 px-3.5 py-2.5 text-xs text-ink"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex min-w-0 items-start gap-2">
+                      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-accent" />
+                      <p className="leading-snug tabular-nums">
+                        Extra received on{' '}
+                        <strong className="font-bold">{alert.anchorLoan.borrowerName}</strong> (
+                        {formatCurrency(alert.amountReceived, preferences.currencySymbol)} vs{' '}
+                        {formatCurrency(alert.expectedDailySum, preferences.currencySymbol)}/day ·{' '}
+                        {formatDisplayDate(alert.date, { omitYear: true })}). Split{' '}
+                        <strong className="font-bold">
+                          {formatCurrency(alert.extraAmount, preferences.currencySymbol)}
+                        </strong>{' '}
+                        to a loan?
+                      </p>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {otherActiveLoans.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (isOpenSplit) {
+                              setSplittingExtraKey(null);
+                              return;
+                            }
+                            const exactMatch = otherActiveLoans.find(
+                              (l) => Math.abs(l.dailyInstallment - alert.extraAmount) < 0.01,
+                            );
+                            setSplittingExtraKey(alert.key);
+                            setSplitTargetLoanId(exactMatch?.id ?? '');
+                            setSplitAmountStr(String(alert.extraAmount));
+                            setSplitLinkKeys(true);
+                          }}
+                          className="rounded-lg border border-amber-300 bg-surface px-2.5 py-1.5 text-[11px] font-semibold text-ink hover:border-jade hover:text-jade"
+                        >
+                          {isOpenSplit ? 'Cancel' : 'Split Existing'}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleRequestNewLoanForExtra(
+                            alert.anchorLoan,
+                            alert.extraAmount,
+                            alert.date,
+                          )
+                        }
+                        className="rounded-lg bg-amber-accent px-3 py-1.5 text-[11px] font-semibold text-white hover:opacity-90"
+                      >
+                        Add Loan
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (isOpenSplit) setSplittingExtraKey(null);
+                          setDismissedExtraKeys((prev) => new Set([...prev, alert.key]));
+                        }}
+                        className="rounded-lg p-1 text-ink-muted hover:bg-surface hover:text-ink"
+                        aria-label="Dismiss"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+
+                  {isOpenSplit && (
+                    <div className="mt-2.5 space-y-2 rounded-xl border border-amber-200/80 bg-surface p-2.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <CustomSelect
+                          value={splitTargetLoanId}
+                          onChange={setSplitTargetLoanId}
+                          options={targetOptions}
+                          placeholder="Select existing loan..."
+                          ariaLabel="Select existing loan to split into"
+                          className="min-w-0 flex-1 basis-[180px] rounded-lg border border-border-subtle bg-surface px-2.5 py-1.5 text-[11px] font-medium text-ink focus:border-jade focus:ring-2 focus:ring-jade/15"
+                        />
+                        <label className="flex shrink-0 items-center gap-1 rounded-lg border border-border-subtle bg-canvas/50 px-2 py-1 text-[11px] font-semibold text-ink tabular-nums">
+                          <span>{preferences.currencySymbol}</span>
+                          <input
+                            type="number"
+                            step="any"
+                            min="0.01"
+                            value={splitAmountStr}
+                            onChange={(e) => setSplitAmountStr(e.target.value)}
+                            className="w-16 bg-transparent outline-none"
+                            aria-label="Amount to move"
+                          />
+                        </label>
+                        <button
+                          type="button"
+                          disabled={
+                            !splitTargetLoanId || !Number.isFinite(parsedMove) || parsedMove <= 0.01
+                          }
+                          onClick={() =>
+                            handleSplitExtraToExistingLoan(
+                              alert,
+                              splitTargetLoanId,
+                              parsedMove,
+                              splitLinkKeys,
+                            )
+                          }
+                          className="shrink-0 rounded-lg bg-jade px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-jade-hover disabled:opacity-45"
+                        >
+                          Move
+                        </button>
+                      </div>
+                      <label className="flex cursor-pointer items-center gap-1.5 text-[10px] text-ink-secondary">
+                        <input
+                          type="checkbox"
+                          checked={splitLinkKeys}
+                          onChange={(e) => setSplitLinkKeys(e.target.checked)}
+                          className="rounded accent-jade"
+                        />
+                        Link sender so future combined payments auto-split between both loans
+                      </label>
+                    </div>
+                  )}
                 </div>
-                <div className="flex shrink-0 items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      handleRequestNewLoanForExtra(
-                        alert.anchorLoan,
-                        alert.extraAmount,
-                        alert.date,
-                      )
-                    }
-                    className="rounded-lg bg-amber-accent px-3 py-1.5 text-[11px] font-semibold text-white hover:opacity-90"
-                  >
-                    Add Loan
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setDismissedExtraKeys((prev) => new Set([...prev, alert.key]))
-                    }
-                    className="rounded-lg p-1 text-ink-muted hover:bg-surface hover:text-ink"
-                    aria-label="Dismiss"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
 

@@ -136,15 +136,64 @@ object SmsParser {
         return result
     }
 
-    /** Find all active (unpaid-balance) loans belonging to the same borrower/business. */
+    private fun firstNameToken(name: String): String =
+        name.trim().lowercase(Locale.ROOT).split(Regex("[\\s,.-]+")).firstOrNull().orEmpty()
+
+    private fun normalizePhone10(raw: String): String {
+        val digits = raw.filter { it.isDigit() }
+        return if (digits.length >= 10) digits.takeLast(10) else ""
+    }
+
+    private fun isStrongPayerKeyword(rawKey: String, excludedNames: Set<String>): Boolean {
+        val k = rawKey.trim().lowercase(Locale.ROOT)
+        if (k.length < 3 || genericNoise.contains(k)) return false
+        if (k.contains('@')) return true
+        val p10 = normalizePhone10(k)
+        if (p10.length == 10 && Regex("^[6-9]?\\d{9,10}$").matches(k.replace(Regex("[\\s+-]"), ""))) {
+            return true
+        }
+        val meaningful = k.split(Regex("[\\s._-]+")).filter { it.length >= 3 && !genericNoise.contains(it) }
+        if (meaningful.size >= 2) return true
+        if (meaningful.size == 1 && k.length >= 5 && !excludedNames.contains(k)) return true
+        return false
+    }
+
+    private fun shareStrongSenderKey(anchor: Loan, cand: Loan): Boolean {
+        val excludedNames = setOf(
+            firstNameToken(anchor.borrowerName),
+            anchor.borrowerName.trim().lowercase(Locale.ROOT),
+            firstNameToken(anchor.businessName),
+            anchor.businessName.trim().lowercase(Locale.ROOT),
+            firstNameToken(cand.borrowerName),
+            cand.borrowerName.trim().lowercase(Locale.ROOT),
+            firstNameToken(cand.businessName),
+            cand.businessName.trim().lowercase(Locale.ROOT),
+        ).filter { it.isNotEmpty() }.toSet()
+
+        val anchorAll = anchor.matchKeywords + listOf(anchor.phone)
+        val candAll = cand.matchKeywords + listOf(cand.phone)
+
+        val anchorPhones = anchorAll.map { normalizePhone10(it) }.filter { it.length == 10 }.toSet()
+        val anchorStrong = anchorAll
+            .map { it.trim().lowercase(Locale.ROOT) }
+            .filter { isStrongPayerKeyword(it, excludedNames) }
+            .toSet()
+
+        for (raw in candAll) {
+            val k = raw.trim().lowercase(Locale.ROOT)
+            if (k.isEmpty()) continue
+            val p10 = normalizePhone10(k)
+            if (p10.length == 10 && anchorPhones.contains(p10)) return true
+            if (anchorStrong.contains(k) && isStrongPayerKeyword(k, excludedNames)) return true
+        }
+        return false
+    }
+
+    /** Find all active (unpaid-balance) loans belonging to the same borrower, business, or shared payer key. */
     fun getBorrowerActiveLoans(anchor: Loan, allLoans: List<Loan>): List<Loan> {
         val nameNorm = anchor.borrowerName.trim().lowercase(Locale.ROOT)
         val bizNorm = anchor.businessName.trim().lowercase(Locale.ROOT)
-        val phoneDigits = anchor.phone.filter { it.isDigit() }.takeLast(10)
-        val vpaKeys = anchor.matchKeywords
-            .map { it.trim().lowercase(Locale.ROOT) }
-            .filter { it.contains('@') }
-            .toSet()
+        val phoneDigits = normalizePhone10(anchor.phone)
 
         return allLoans
             .filter { cand ->
@@ -158,10 +207,9 @@ object SmsParser {
                 if (cand.id == anchor.id) return@filter true
                 if (nameNorm.isNotEmpty() && cand.borrowerName.trim().lowercase(Locale.ROOT) == nameNorm) return@filter true
                 if (bizNorm.length >= 3 && cand.businessName.trim().lowercase(Locale.ROOT) == bizNorm) return@filter true
-                val candPhone = cand.phone.filter { it.isDigit() }.takeLast(10)
-                if (phoneDigits.length >= 8 && candPhone == phoneDigits) return@filter true
-                if (vpaKeys.isNotEmpty() && cand.matchKeywords.any { vpaKeys.contains(it.trim().lowercase(Locale.ROOT)) }) return@filter true
-                false
+                val candPhone = normalizePhone10(cand.phone)
+                if (phoneDigits.length == 10 && candPhone == phoneDigits) return@filter true
+                shareStrongSenderKey(anchor, cand)
             }
             .sortedBy { it.startDate }
     }

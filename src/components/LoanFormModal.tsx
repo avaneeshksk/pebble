@@ -32,6 +32,7 @@ import {
 import { CustomSelect, CustomSelectOption } from './CustomSelect';
 
 export interface LoanFormPrefill {
+  anchorLoanId?: string;
   borrowerName: string;
   businessName: string;
   phone: string;
@@ -293,6 +294,7 @@ export function LoanFormModal({
     return analyzeExtraSplitsForNewLoan(
       allLoans,
       {
+        anchorLoanId: prefill?.anchorLoanId,
         borrowerName,
         businessName,
         phone,
@@ -314,6 +316,7 @@ export function LoanFormModal({
   }, [
     isEditing,
     allLoans,
+    prefill?.anchorLoanId,
     borrowerName,
     businessName,
     phone,

@@ -527,16 +527,106 @@ function detectDuplicate(
   return { isDuplicate: false, reason: '' };
 }
 
-/** Find all active (unpaid-balance) loans belonging to the same borrower/business. */
+function getBorrowerFirstName(name: string): string {
+  return name.trim().toLowerCase().split(/[\s,.-]+/)[0] ?? '';
+}
+
+function normalizePhone10(raw: string): string {
+  const digits = raw.replace(/\D/g, '');
+  return digits.length >= 10 ? digits.slice(-10) : '';
+}
+
+function isStrongPayerKeyword(rawKey: string, loanNamesToExclude: Set<string>): boolean {
+  const k = rawKey.trim().toLowerCase();
+  if (k.length < 3 || GENERIC_NOISE.has(k)) return false;
+  if (k.includes('@')) return true;
+  const digits = normalizePhone10(k);
+  if (digits.length === 10 && /^[6-9]?\d{9,10}$/.test(k.replace(/[\s+-]/g, ''))) return true;
+  const meaningfulWords = k
+    .split(/[\s._-]+/)
+    .filter((w) => w.length >= 3 && !GENERIC_NOISE.has(w));
+  if (meaningfulWords.length >= 2) return true;
+  // Single non-generic word >= 5 chars that isn't just a borrower's first name (e.g. payer "rohit" paying for "manoj")
+  if (meaningfulWords.length === 1 && k.length >= 5 && !loanNamesToExclude.has(k)) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Returns true when two loans share a strong payer/sender identifier (VPA, 10-digit phone,
+ * multi-word sender name like "rohit kumar", or a payer key distinct from borrower first names).
+ */
+export function shareStrongSenderKey(
+  anchorKeys: string[],
+  anchorNames: string[],
+  candidateKeys: string[],
+  candidateNames: string[],
+): boolean {
+  const excludedNames = new Set<string>();
+  for (const n of [...anchorNames, ...candidateNames]) {
+    const first = getBorrowerFirstName(n);
+    if (first) excludedNames.add(first);
+    const full = n.trim().toLowerCase();
+    if (full) excludedNames.add(full);
+  }
+
+  const anchorSet = new Set<string>();
+  const anchorPhones = new Set<string>();
+  for (const raw of anchorKeys) {
+    const k = raw.trim().toLowerCase();
+    if (!k) continue;
+    const p10 = normalizePhone10(k);
+    if (p10.length === 10) anchorPhones.add(p10);
+    if (isStrongPayerKeyword(k, excludedNames)) anchorSet.add(k);
+  }
+
+  for (const raw of candidateKeys) {
+    const k = raw.trim().toLowerCase();
+    if (!k) continue;
+    const p10 = normalizePhone10(k);
+    if (p10.length === 10 && anchorPhones.has(p10)) return true;
+    if (anchorSet.has(k) && isStrongPayerKeyword(k, excludedNames)) return true;
+  }
+  return false;
+}
+
+/**
+ * Extract payer-identifying keywords from a donor payment + loan to link onto another loan
+ * (e.g. when splitting Rohit Kumar's ₹1,600 payment from "Manoj and Kamlesh" to "Manoj").
+ */
+export function extractPayerLinkKeys(
+  donorLoan: Loan,
+  donorPayments: Loan['payments'],
+): string[] {
+  const collected: string[] = [];
+  for (const p of donorPayments) {
+    if (p.rawMessage) {
+      collected.push(...extractSenderKeysFromMessage(p.rawMessage));
+    }
+  }
+  const donorNameFirst = getBorrowerFirstName(donorLoan.borrowerName);
+  const donorBizFirst = getBorrowerFirstName(donorLoan.businessName);
+  const exclude = new Set([
+    donorNameFirst,
+    donorLoan.borrowerName.trim().toLowerCase(),
+    donorBizFirst,
+    donorLoan.businessName.trim().toLowerCase(),
+  ].filter(Boolean));
+
+  for (const kw of donorLoan.matchKeywords) {
+    if (isStrongPayerKeyword(kw, exclude)) {
+      collected.push(kw);
+    }
+  }
+  return mergeKeywords([], collected);
+}
+
+/** Find all active (unpaid-balance) loans belonging to the same borrower, business, or shared payer key. */
 export function getBorrowerActiveLoans(anchorLoan: Loan, allLoans: Loan[]): Loan[] {
   const nameNorm = anchorLoan.borrowerName.trim().toLowerCase();
   const bizNorm = anchorLoan.businessName.trim().toLowerCase();
-  const phoneDigits = anchorLoan.phone.replace(/\D/g, '').slice(-10);
-  const vpaKeys = new Set(
-    anchorLoan.matchKeywords
-      .map((k) => k.trim().toLowerCase())
-      .filter((k) => k.includes('@')),
-  );
+  const phoneDigits = normalizePhone10(anchorLoan.phone);
 
   return allLoans
     .filter((l) => {
@@ -553,11 +643,15 @@ export function getBorrowerActiveLoans(anchorLoan: Loan, allLoans: Loan[]): Loan
       if (bizNorm && bizNorm.length >= 3 && candidate.businessName.trim().toLowerCase() === bizNorm) {
         return true;
       }
-      const candPhone = candidate.phone.replace(/\D/g, '').slice(-10);
-      if (phoneDigits.length >= 8 && candPhone === phoneDigits) return true;
+      const candPhone = normalizePhone10(candidate.phone);
+      if (phoneDigits.length === 10 && candPhone === phoneDigits) return true;
       if (
-        vpaKeys.size > 0 &&
-        candidate.matchKeywords.some((k) => vpaKeys.has(k.trim().toLowerCase()))
+        shareStrongSenderKey(
+          [...anchorLoan.matchKeywords, anchorLoan.phone],
+          [anchorLoan.borrowerName, anchorLoan.businessName],
+          [...candidate.matchKeywords, candidate.phone],
+          [candidate.borrowerName, candidate.businessName],
+        )
       ) {
         return true;
       }
@@ -712,6 +806,7 @@ export interface NewLoanExtraAnalysis {
 export function analyzeExtraSplitsForNewLoan(
   allLoans: Loan[],
   candidate: {
+    anchorLoanId?: string;
     borrowerName: string;
     businessName: string;
     phone: string;
@@ -734,18 +829,8 @@ export function analyzeExtraSplitsForNewLoan(
   const endDate = addDays(candidate.startDate, Math.max(1, candidate.tenureDays) - 1);
   const nameNorm = candidate.borrowerName.trim().toLowerCase();
   const bizNorm = candidate.businessName.trim().toLowerCase();
-  const phoneDigits = candidate.phone.replace(/\D/g, '').slice(-10);
-
-  const combinedKeys = [...candidate.matchKeywords, ...(firstSms?.keys ?? [])];
-  const vpaKeys = new Set(
-    combinedKeys.map((k) => k.trim().toLowerCase()).filter((k) => k.includes('@')),
-  );
-  const phoneKeys = new Set(
-    combinedKeys
-      .map((k) => k.replace(/\D/g, '').slice(-10))
-      .filter((k) => k.length === 10),
-  );
-  if (phoneDigits.length === 10) phoneKeys.add(phoneDigits);
+  const phoneDigits = normalizePhone10(candidate.phone);
+  const combinedKeys = [...candidate.matchKeywords, candidate.phone, ...(firstSms?.keys ?? [])];
 
   const firstRefLower = (firstSms?.ref ?? '').trim().toLowerCase();
   const firstAmount =
@@ -753,9 +838,12 @@ export function analyzeExtraSplitsForNewLoan(
       ? firstSms.amount
       : null;
 
-  // Strictly match active existing loans belonging to the same borrower/key.
+  // Match active existing loans belonging to the same borrower, anchor loan, SMS ref, or shared payer key
+  // (e.g. Rohit Kumar paying for both "Manoj and Kamlesh" and "Manoj").
   const matchedLoans = allLoans.filter((loan) => {
     if (loan.status !== 'active') return false;
+
+    if (candidate.anchorLoanId && loan.id === candidate.anchorLoanId) return true;
 
     if (
       firstRefLower.length >= 6 &&
@@ -769,16 +857,15 @@ export function analyzeExtraSplitsForNewLoan(
     if (nameNorm.length >= 3 && loan.borrowerName.trim().toLowerCase() === nameNorm) return true;
     if (bizNorm.length >= 3 && loan.businessName.trim().toLowerCase() === bizNorm) return true;
 
-    const loanPhone = loan.phone.replace(/\D/g, '').slice(-10);
-    if (loanPhone.length === 10 && phoneKeys.has(loanPhone)) return true;
+    const loanPhone = normalizePhone10(loan.phone);
+    if (phoneDigits.length === 10 && loanPhone === phoneDigits) return true;
 
-    for (const rawKey of loan.matchKeywords) {
-      const k = rawKey.trim().toLowerCase();
-      if (k.includes('@') && vpaKeys.has(k)) return true;
-      const digits = k.replace(/\D/g, '').slice(-10);
-      if (digits.length === 10 && phoneKeys.has(digits)) return true;
-    }
-    return false;
+    return shareStrongSenderKey(
+      combinedKeys,
+      [candidate.borrowerName, candidate.businessName],
+      [...loan.matchKeywords, loan.phone],
+      [loan.borrowerName, loan.businessName],
+    );
   });
 
   if (matchedLoans.length === 0) return empty;

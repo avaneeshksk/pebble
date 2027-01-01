@@ -44,6 +44,14 @@ object AlertProcessor {
                     result.learnedNewKey,
                     result.splitCount,
                 )
+                PushNotifier.notifyPaymentLogged(
+                    context = context,
+                    borrowerName = result.borrowerName,
+                    amount = result.amount,
+                    date = result.date,
+                    sourceTag = sourceTag,
+                    splitCount = result.splitCount,
+                )
                 true
             }
 

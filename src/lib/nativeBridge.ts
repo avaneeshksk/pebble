@@ -75,6 +75,8 @@ export interface PebbleNativeInterface {
   signOut: () => void;
   openBatterySettings: () => void;
   openAppSettings: () => void;
+  setPushWorkerUrl?: (url: string) => void;
+  getPushWorkerUrl?: () => string;
 }
 
 declare global {

@@ -961,6 +961,16 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
+        fun setPushWorkerUrl(url: String) {
+            com.pebble.loans.sms.PushNotifier.setWorkerUrl(this@MainActivity, url)
+        }
+
+        @JavascriptInterface
+        fun getPushWorkerUrl(): String {
+            return com.pebble.loans.sms.PushNotifier.getWorkerUrl(this@MainActivity)
+        }
+
+        @JavascriptInterface
         fun signOut() {
             runOnUiThread {
                 auth.signOut()

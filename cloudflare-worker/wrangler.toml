@@ -1,0 +1,11 @@
+name = "pebble-push-worker"
+main = "src/index.ts"
+compatibility_date = "2026-01-01"
+
+[vars]
+FIREBASE_PROJECT_ID = "pebble-loans-ak-9421"
+ALLOWED_ORIGINS = "https://pebble-loans-ak-9421.web.app,https://pebble-loans-ak-9421.firebaseapp.com"
+
+# 00:30 UTC = 06:00 AM IST every day
+[triggers]
+crons = ["30 0 * * *"]

@@ -62,6 +62,7 @@ import {
   nativeSavePreferences,
   nativeUpsertLoan,
 } from './lib/nativeBridge';
+import { notifyPaymentPaid } from './lib/pushNotifications';
 import {
   ExtraSplitPlan,
   detectExtraPayments,
@@ -168,7 +169,15 @@ export function App() {
   const [loansLoaded, setLoansLoaded] = useState<boolean>(() => initialNativeLoans.loaded);
   const [loadTimedOut, setLoadTimedOut] = useState(false);
   const [expandedId, setExpandedId] = useState<string | null>(null);
-  const [activeView, setActiveView] = useState<AppView>('home');
+  const [activeView, setActiveView] = useState<AppView>(() => {
+    try {
+      const v = new URLSearchParams(window.location.search).get('view');
+      if (v === 'today' || v === 'capital') return v;
+    } catch {
+      // ignore
+    }
+    return 'home';
+  });
   const [todayViewDate, setTodayViewDate] = useState<string>(() => todayISO);
   const [capitalPool, setCapitalPool] = useState<CapitalPoolData>(() => loadLocalCapitalPool());
 
@@ -930,6 +939,13 @@ export function App() {
       updatedLoan.status = 'completed';
     }
     void persistLoan(updatedLoan);
+    void notifyPaymentPaid({
+      borrowerName: loan.borrowerName,
+      amount: entry.amount,
+      date: entry.date,
+      source: 'Manual',
+      tag: `pay-${loan.id}-${entry.date}`,
+    });
     notify(
       `Logged ${formatCurrency(entry.amount, preferences.currencySymbol)} for ${loan.borrowerName}.`,
     );
@@ -946,6 +962,15 @@ export function App() {
       updatedLoan.status = 'completed';
     }
     void persistLoan(updatedLoan);
+    if (entry.status === 'paid' && entry.amount > 0) {
+      void notifyPaymentPaid({
+        borrowerName: loan.borrowerName,
+        amount: entry.amount,
+        date: entry.date,
+        source: entry.source === 'sms' ? 'UPI' : 'Cash',
+        tag: `pay-${loan.id}-${entry.date}`,
+      });
+    }
     notify(
       `Recorded ${formatCurrency(entry.amount, preferences.currencySymbol)} for ${loan.borrowerName}.`,
     );
@@ -1366,6 +1391,22 @@ export function App() {
       nativeBatchUpsertLoans(updatedLoans);
     } else if (user && isFirebaseConfigured) {
       void batchUpsertCloudLoans(user.uid, updatedLoans);
+    }
+
+    if (updatedLoans.length > 0) {
+      const totalLoggedAmt = Math.round(updates.reduce((s, u) => s + u.amount, 0) * 100) / 100;
+      const names = updatedLoans.map((l) => l.borrowerName);
+      void notifyPaymentPaid({
+        borrowerName:
+          names.length === 1
+            ? names[0]
+            : `${names.slice(0, 2).join(', ')}${names.length > 2 ? ` +${names.length - 2}` : ''}`,
+        amount: totalLoggedAmt,
+        date: updates[0]?.date || todayISO,
+        source: 'UPI',
+        splitCount: updates.length,
+        tag: `sms-batch-${Date.now()}`,
+      });
     }
 
     const learnedSuffix =

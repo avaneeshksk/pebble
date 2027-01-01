@@ -1,5 +1,5 @@
 import { ChangeEvent, FormEvent, useRef, useState } from 'react';
-import { Cloud, Database, Download, LogOut, RefreshCw, Upload, X } from 'lucide-react';
+import { Bell, Cloud, Database, Download, LogOut, RefreshCw, Upload, X } from 'lucide-react';
 import { Loan, UserPreferences } from '../types';
 import { CUTOFF_OPTIONS, DEFAULT_CUTOFF_TIME } from '../lib/date';
 import { isFirebaseConfigured } from '../lib/firebase';
@@ -10,6 +10,19 @@ import {
   UPDATE_APK_FALLBACK_URL,
   isAndroidNativeApp,
 } from '../lib/nativeBridge';
+import {
+  disableWebPush,
+  enableWebPush,
+  getSavedVapidPublicKey,
+  getSavedWorkerUrl,
+  hasEnvVapidKey,
+  isIosNonStandalone,
+  isPushEnabledLocally,
+  notifyPaymentPaid,
+  saveVapidPublicKey,
+  saveWorkerUrl,
+  sendTestMorningSummary,
+} from '../lib/pushNotifications';
 import { exportLoansAsCSV, exportLoansAsJSON, loadLocalLoans } from '../lib/storage';
 
 interface SettingsModalProps {
@@ -57,9 +70,85 @@ export function SettingsModal({
   const [authError, setAuthError] = useState('');
   const [busy, setBusy] = useState(false);
   const [statusMsg, setStatusMsg] = useState('');
+  const [workerUrl, setWorkerUrl] = useState(() => getSavedWorkerUrl());
+  const [vapidKey, setVapidKey] = useState(() => getSavedVapidPublicKey());
+  const [pushEnabled, setPushEnabled] = useState(() => isPushEnabledLocally());
+  const [pushBusy, setPushBusy] = useState(false);
+  const [pushMsg, setPushMsg] = useState<{ text: string; tone: 'ok' | 'err' } | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
 
   const localLoanCount = isNative ? 0 : loadLocalLoans().length;
+
+  function handleSaveWorkerUrl() {
+    const clean = saveWorkerUrl(workerUrl);
+    setWorkerUrl(clean);
+    if (!hasEnvVapidKey()) saveVapidPublicKey(vapidKey);
+    setPushMsg({
+      text: clean ? 'Push settings saved.' : 'Push Worker URL cleared.',
+      tone: 'ok',
+    });
+  }
+
+  async function handleToggleWebPush() {
+    setPushMsg(null);
+    setPushBusy(true);
+    try {
+      if (pushEnabled) {
+        await disableWebPush();
+        setPushEnabled(false);
+        setPushMsg({ text: 'Notifications disabled on this device.', tone: 'ok' });
+      } else {
+        saveWorkerUrl(workerUrl);
+        if (!hasEnvVapidKey()) saveVapidPublicKey(vapidKey);
+        await enableWebPush(vapidKey);
+        setPushEnabled(true);
+        setPushMsg({ text: 'Web Push enabled on this device.', tone: 'ok' });
+      }
+    } catch (err) {
+      setPushMsg({
+        text: err instanceof Error ? err.message : 'Could not update notifications.',
+        tone: 'err',
+      });
+    } finally {
+      setPushBusy(false);
+    }
+  }
+
+  async function handleTestPaymentPush() {
+    setPushMsg(null);
+    setPushBusy(true);
+    try {
+      saveWorkerUrl(workerUrl);
+      const ok = await notifyPaymentPaid({
+        title: 'Test payment alert',
+        body: 'Pebble Lite Web Push is working.',
+        borrowerName: 'Test',
+        amount: 500,
+        date: new Date().toISOString().slice(0, 10),
+        includeSelf: true,
+        tag: `test-pay-${Date.now()}`,
+      });
+      setPushMsg(
+        ok
+          ? { text: 'Test payment alert sent.', tone: 'ok' }
+          : { text: 'Could not send test alert. Check Worker URL & sign-in.', tone: 'err' },
+      );
+    } finally {
+      setPushBusy(false);
+    }
+  }
+
+  async function handleTestMorningPush() {
+    setPushMsg(null);
+    setPushBusy(true);
+    try {
+      saveWorkerUrl(workerUrl);
+      const res = await sendTestMorningSummary();
+      setPushMsg({ text: res.message, tone: res.ok ? 'ok' : 'err' });
+    } finally {
+      setPushBusy(false);
+    }
+  }
 
   function savePrefs() {
     onUpdatePreferences({
@@ -379,6 +468,119 @@ export function SettingsModal({
 
               {availableUpdate?.releaseNotes && (
                 <p className="text-[10px] text-ink-muted">Latest: {availableUpdate.releaseNotes}</p>
+              )}
+            </section>
+          )}
+
+          {/* Web Push Notifications (Cloudflare Worker + Firebase Spark FCM) */}
+          {isCloudMode && (
+            <section className="space-y-2.5 border-t border-border-subtle pt-3.5">
+              <div className="flex items-center justify-between">
+                <h3 className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-ink">
+                  <Bell className="h-3.5 w-3.5 text-jade" />
+                  Notifications
+                </h3>
+                {!isNative && (
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                      pushEnabled
+                        ? 'bg-jade-soft text-jade'
+                        : 'bg-surface-muted text-ink-muted'
+                    }`}
+                  >
+                    {pushEnabled ? 'On' : 'Off'}
+                  </span>
+                )}
+              </div>
+
+              {!isNative && isIosNonStandalone() && (
+                <p className="rounded-lg bg-amber-soft/50 px-2.5 py-1.5 text-[10px] text-ink-secondary">
+                  On iPhone, tap <strong>Share → Add to Home Screen</strong> first, then enable notifications from the installed app.
+                </p>
+              )}
+
+              <div className="space-y-2">
+                <input
+                  type="url"
+                  value={workerUrl}
+                  onChange={(e) => setWorkerUrl(e.target.value)}
+                  placeholder="https://pebble-push-worker.<you>.workers.dev"
+                  className="w-full rounded-xl border border-border-subtle bg-surface px-3 py-1.5 text-[11px] text-ink outline-none focus:border-jade focus:ring-2 focus:ring-jade/15"
+                />
+                {!isNative && !hasEnvVapidKey() && (
+                  <input
+                    type="text"
+                    value={vapidKey}
+                    onChange={(e) => setVapidKey(e.target.value)}
+                    placeholder="Firebase Web Push VAPID public key"
+                    className="w-full rounded-xl border border-border-subtle bg-surface px-3 py-1.5 font-mono text-[10px] text-ink outline-none focus:border-jade focus:ring-2 focus:ring-jade/15"
+                  />
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleSaveWorkerUrl}
+                  disabled={pushBusy}
+                  className="rounded-xl border border-border-subtle bg-surface px-2.5 py-1.5 text-[11px] font-semibold text-ink-secondary hover:border-jade hover:text-ink disabled:opacity-50"
+                >
+                  Save URL
+                </button>
+                {!isNative && (
+                  <button
+                    type="button"
+                    onClick={() => void handleToggleWebPush()}
+                    disabled={pushBusy}
+                    className={`rounded-xl px-3 py-1.5 text-[11px] font-semibold transition disabled:opacity-50 ${
+                      pushEnabled
+                        ? 'border border-border-strong bg-surface text-ink-secondary hover:bg-surface-muted'
+                        : 'bg-jade text-white hover:bg-jade-hover'
+                    }`}
+                  >
+                    {pushBusy
+                      ? 'Working...'
+                      : pushEnabled
+                        ? 'Disable'
+                        : 'Enable Notifications'}
+                  </button>
+                )}
+                {workerUrl && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => void handleTestPaymentPush()}
+                      disabled={pushBusy}
+                      className="rounded-xl border border-border-subtle bg-surface px-2.5 py-1.5 text-[11px] font-semibold text-ink-secondary hover:border-jade hover:text-jade disabled:opacity-50"
+                    >
+                      Test Paid
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleTestMorningPush()}
+                      disabled={pushBusy}
+                      className="rounded-xl border border-border-subtle bg-surface px-2.5 py-1.5 text-[11px] font-semibold text-ink-secondary hover:border-jade hover:text-jade disabled:opacity-50"
+                    >
+                      Test 6 AM
+                    </button>
+                  </>
+                )}
+              </div>
+
+              <p className="text-[10px] text-ink-muted">
+                {isNative
+                  ? 'Saves the Worker URL so background SMS/slice payments instantly notify Pebble Lite.'
+                  : 'Instant alerts for paid installments + daily 6:00 AM IST summary of yesterday’s unpaid installments.'}
+              </p>
+
+              {pushMsg && (
+                <p
+                  className={`text-[11px] font-medium ${
+                    pushMsg.tone === 'err' ? 'text-rose-accent' : 'text-jade'
+                  }`}
+                >
+                  {pushMsg.text}
+                </p>
               )}
             </section>
           )}

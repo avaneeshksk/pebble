@@ -266,6 +266,25 @@ service cloud.firestore {
       allow delete: if isOwner(userId) && (settingId == 'preferences' || settingId == 'capital');
     }
 
+    function isValidPushToken(tokenId, data) {
+      let requiredFields = ['token', 'platform', 'label', 'updatedAt'];
+      return hasRequiredFields(data, requiredFields) &&
+        hasOnlyAllowedFields(data, requiredFields) &&
+        isValidString(tokenId, 8, 128) &&
+        isValidString(data.token, 20, 4096) &&
+        data.platform in ['web', 'ios_pwa', 'android_web'] &&
+        isValidString(data.label, 0, 80) &&
+        isValidString(data.updatedAt, 1, 40);
+    }
+
+    // Private per-user Web Push FCM tokens (owner only)
+    match /users/{userId}/pushTokens/{tokenId} {
+      allow read: if isOwner(userId);
+      allow create, update: if isOwner(userId) &&
+        isValidPushToken(tokenId, request.resource.data);
+      allow delete: if isOwner(userId);
+    }
+
     // Default deny all other paths
     match /{document=**} {
       allow read, write: if false;

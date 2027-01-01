@@ -10,3 +10,9 @@ android/app/build
 android/local.properties
 *.log
 .DS_Store
+.dev.vars
+.wrangler
+*service-account*.json
+*serviceAccount*.json
+cloudflare-worker/node_modules
+cloudflare-worker/dist
